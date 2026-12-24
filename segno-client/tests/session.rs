@@ -109,6 +109,10 @@ async fn sign_in_says_what_is_wrong() {
     let often = r#"{"status":429,"code":"rate_limited"}"#;
     let cases = [
         (answer("401 Unauthorized", "", wrong), SignInError::Credentials),
+        (
+            answer("401 Unauthorized", "WWW-Authenticate: Basic\r\n", "<html>a proxy</html>"),
+            SignInError::NotSegno,
+        ),
         (answer("429 Too Many Requests", "Retry-After: 540\r\n", often), SignInError::TooManyAttempts),
         (answer("200 OK", "", "<html>a router</html>"), SignInError::NotSegno),
         (answer("404 Not Found", "", "no"), SignInError::NotSegno),
@@ -135,12 +139,14 @@ async fn redirects_are_not_followed() {
 
 #[tokio::test]
 async fn sign_out_revokes_the_token() {
-    let gone = answer("401 Unauthorized", "", "");
-    let (address, requests) = server(vec![answer("204 No Content", "", ""), gone]);
+    let gone = answer("401 Unauthorized", "", r#"{"status":401,"code":"unauthorized"}"#);
+    let proxy = answer("401 Unauthorized", "", "");
+    let (address, requests) = server(vec![answer("204 No Content", "", ""), gone, proxy]);
     let http = Http::new(&address, &device()).unwrap().with_token(Secret::new("tok-1"));
     assert_eq!(sign_out(&http).await, SignedOut::Revoked);
     assert!(requests.recv().unwrap().to_lowercase().contains("authorization: bearer tok-1\r\n"));
     assert_eq!(sign_out(&http).await, SignedOut::Revoked, "a token Segno does not know is gone too");
+    assert_eq!(sign_out(&http).await, SignedOut::MayStillBeValid, "Segno never heard of it");
 
     let nobody = Http::new("127.0.0.1:1", &device()).unwrap().with_token(Secret::new("tok-1"));
     assert_eq!(sign_out(&nobody).await, SignedOut::MayStillBeValid);

@@ -44,7 +44,7 @@ impl Code {
     fn new(status: StatusCode, code: &str) -> Self {
         match code {
             "invalid_request" => Self::InvalidRequest,
-            "unauthorized" => Self::Unauthorized,
+            "unauthorized" if status == StatusCode::UNAUTHORIZED => Self::Unauthorized,
             "not_found" => Self::NotFound,
             "nothing_to_play" => Self::NothingToPlay,
             "version_conflict" => Self::VersionConflict,
@@ -63,7 +63,6 @@ impl Code {
             "rate_limited" => Self::RateLimited,
             // An answer without Segno's body, for example from a proxy, and the 412 of §2.3.
             _ => match status {
-                StatusCode::UNAUTHORIZED => Self::Unauthorized,
                 StatusCode::TOO_MANY_REQUESTS => Self::RateLimited,
                 StatusCode::PRECONDITION_FAILED => Self::VersionConflict,
                 status if status.is_server_error() => Self::Unavailable,
@@ -87,6 +86,10 @@ pub enum Error {
         /// The members of the problem, such as `current` or `lease`.
         problem: serde_json::Value,
     },
+    /// A 401 without Segno's code, for example from a proxy with a sign-in of its own. Segno did not get the request, so
+    /// this says nothing about the token (REQ-SES-04).
+    #[error("a 401 that is not from Segno")]
+    NotSegno,
     /// An answer that is not what the contract says, so probably not Segno.
     #[error("unexpected answer: {0}")]
     Unexpected(String),
@@ -334,7 +337,10 @@ impl Http {
         }
         let problem: serde_json::Value = answer.json().await.unwrap_or_default();
         let code = Problem::deserialize(&problem).map(|problem| problem.code).unwrap_or_default();
-        Err(Error::Refused { code: Code::new(status, &code), problem })
+        match Code::new(status, &code) {
+            code if status == StatusCode::UNAUTHORIZED && code != Code::Unauthorized => Err(Error::NotSegno),
+            code => Err(Error::Refused { code, problem }),
+        }
     }
 }
 
@@ -407,6 +413,14 @@ mod tests {
         assert_eq!(Code::new(StatusCode::PRECONDITION_FAILED, ""), Code::VersionConflict);
         assert_eq!(Code::new(StatusCode::IM_A_TEAPOT, ""), Code::Other("418".into()));
         assert_eq!(Code::new(StatusCode::CONFLICT, "lease_lost"), Code::LeaseLost);
+        assert_eq!(Code::new(StatusCode::UNAUTHORIZED, "unauthorized"), Code::Unauthorized);
+        for (status, code) in [(StatusCode::UNAUTHORIZED, ""), (StatusCode::FORBIDDEN, "unauthorized")] {
+            assert_ne!(
+                Code::new(status, code),
+                Code::Unauthorized,
+                "only Segno's own 401 is about the token"
+            );
+        }
     }
 
     #[tokio::test]

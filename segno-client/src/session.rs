@@ -107,7 +107,7 @@ pub async fn sign_in(
         answer = http.post("auth/login", &Request { device, ..request }).await;
     }
     let answer = answer.map_err(|error| match error {
-        Error::Unexpected(_) => SignInError::NotSegno,
+        Error::Unexpected(_) | Error::NotSegno => SignInError::NotSegno,
         Error::Refused { code: Code::Unauthorized, .. } => SignInError::Credentials,
         Error::Refused { code: Code::RateLimited, .. } => SignInError::TooManyAttempts,
         Error::Refused { code: Code::NotFound | Code::Other(_), .. } => SignInError::NotSegno,

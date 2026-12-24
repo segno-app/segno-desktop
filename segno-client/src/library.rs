@@ -54,7 +54,9 @@ pub enum ReadError {
 impl From<Error> for ReadError {
     fn from(error: Error) -> Self {
         match error {
-            Error::NoAnswer(_) | Error::Refused { code: Code::Unavailable, .. } => Self::NoAnswer,
+            Error::NoAnswer(_) | Error::NotSegno | Error::Refused { code: Code::Unavailable, .. } => {
+                Self::NoAnswer
+            }
             Error::Refused { code: Code::NotFound, .. } => Self::Gone,
             error => {
                 tracing::warn!(%error, "a page cannot be read");

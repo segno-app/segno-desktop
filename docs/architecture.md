@@ -236,7 +236,7 @@ written, and not once something was pressed here that starts music.
   edits are not.
 - **Suspend**: the same without closing for good, then `Done(ReadyToSleep)`. The app holds the system's delay lock until
   then. After waking all timers are checked again, push reconnects, and nothing plays by itself (REQ-DSK-06).
-- **Sign-out**: leaving write, then logout, then the token is deleted. Signed out by Segno (1008, or 401): the sound
+- **Sign-out**: leaving write, then logout, then the token is deleted. Signed out by Segno (1008, or 401 `unauthorized`): the sound
   stops and nothing more is written.
 
 ### 4.4 The ledger: what is true here, and what Segno knows
@@ -282,8 +282,8 @@ write is made from the difference.
 | `version_conflict` | `current` is checked for a write of ours that did arrive (rule 4), its version, list and item are taken (rule 5), and the difference is made again. If `current` is paused **and Segno was last told that it plays**, playback pauses here, unless no write got through for as long as the lease lives (`expiresAt` − `grantedAt`): then the pause is only Segno's expiry, and the music goes on (§7.9.4). The live view names an expiry too (`lastPlayer.state: dropped`), but `current` does not, and it can come first; a wrong guess costs one refused write (`lease_lost`). A start not confirmed yet is written again: its queue is paused until then |
 | `index_mismatch` | the song is looked up in the list of `current` and the write is made again, also a leaving write. Only when the song is gone there does a leaving write go without a place |
 | `lease_lost`, 404 | stop, nothing more is written |
-| 401 | signed out |
-| 5xx, no answer | rule 4 |
+| 401 `unauthorized` | signed out |
+| 5xx, no answer, a 401 without Segno's code | rule 4 |
 
 412 is read as 409 (§2.3).
 

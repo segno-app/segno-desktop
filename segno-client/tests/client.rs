@@ -11,7 +11,7 @@ use segno_client::{
     device::{Device, DeviceKind},
     http::Http,
     library::{AlbumOrder, ReadError},
-    machine::link::Connection,
+    machine::link::{Connection, Why},
     player::{Command, Player},
     secret::Secret,
 };
@@ -32,6 +32,10 @@ use tokio_tungstenite::{
 
 const HELLO: &str = r#"{"id":41,"type":"hello","serverTime":"2026-12-22T04:00:00.000Z",
     "data":{"serverId":"s","deviceId":"d","heartbeatMs":25000,"resumed":false}}"#;
+
+/// As Segno refuses a token.
+const REFUSED: &str = r#"{"type":"urn:segno:problem:unauthorized","title":"Unauthorized","status":401,
+    "code":"unauthorized","instance":"/api/v1/events"}"#;
 
 fn account() -> Account {
     let folder = std::env::temp_dir().join("segno-tests");
@@ -607,8 +611,28 @@ async fn signed_out_by_segno() {
 #[tokio::test]
 async fn a_refused_token_means_signed_out() {
     let (segno, _client, mut updates) = Segno::start().await;
-    let (mut socket, _) = within(segno.listener.accept()).await.unwrap();
-    let _ = socket.read(&mut [0; 4096]).await.unwrap();
-    socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+    segno.answer("events", "401 Unauthorized", "", REFUSED).await;
     assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
+}
+
+/// REQ-SES-04: a proxy with a sign-in of its own says nothing about the token.
+#[tokio::test]
+async fn only_segnos_own_401_signs_out() {
+    for body in ["", "<html>Sign in</html>", r#"{"code":"token_missing"}"#] {
+        let (segno, client, mut updates) = Segno::start().await;
+        let basic = "www-authenticate: Basic\r\n";
+        segno.answer("events", "401 Unauthorized", basic, body).await;
+        let shown = next(&mut updates).await;
+        assert!(matches!(shown, Update::Connection(Connection::Unreachable(Why::NoAnswer))), "{shown:?}");
+        let _socket = segno.online(&mut updates).await;
+
+        let page = client.library().album("al_1");
+        segno.answer("albums/al_1?include=songs", "401 Unauthorized", basic, body).await;
+        assert_eq!(within(page).await.err(), Some(ReadError::NoAnswer));
+        // Had that signed it out, nothing more would come.
+        let page = client.library().album("al_1");
+        segno.answer("albums/al_1?include=songs", "401 Unauthorized", "", REFUSED).await;
+        assert!(within(page).await.is_err());
+        assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
+    }
 }

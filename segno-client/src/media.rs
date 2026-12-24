@@ -129,8 +129,8 @@ async fn pump(http: &Http, path: &str, mut at: u64, mut tag: Option<String>, sen
                 tracing::info!(why, at, "stream: no connection");
                 continue;
             }
-            Err(Error::Refused { code: Code::Unavailable, .. }) => {
-                tracing::info!(at, "stream: Segno is not ready");
+            Err(error @ (Error::NotSegno | Error::Refused { code: Code::Unavailable, .. })) => {
+                tracing::info!(%error, at, "stream: Segno is not ready");
                 continue;
             }
             Err(error) => {
@@ -258,10 +258,8 @@ mod tests {
 
     const SONG: &[u8] = b"0123456789";
 
-    /// Serves the song. The first answer breaks off after `breaks` bytes. Gives the places that were asked for.
-    async fn segno(breaks: usize) -> (SongMedia, Arc<Mutex<Vec<usize>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let device = Device {
+    fn device() -> Device {
+        Device {
             install_id: "i".into(),
             name: "PC".into(),
             platform: "linux".into(),
@@ -271,8 +269,13 @@ mod tests {
             app_version: "0".into(),
             kind: DeviceKind::Desktop,
             player: true,
-        };
-        let http = Http::new(&listener.local_addr().unwrap().to_string(), &device).unwrap();
+        }
+    }
+
+    /// Serves the song. The first answer breaks off after `breaks` bytes. Gives the places that were asked for.
+    async fn segno(breaks: usize) -> (SongMedia, Arc<Mutex<Vec<usize>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Http::new(&listener.local_addr().unwrap().to_string(), &device()).unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let places = asked.clone();
         tokio::spawn(async move {
@@ -312,6 +315,28 @@ mod tests {
                 count => all.extend(&buffer[..count]),
             }
         }
+    }
+
+    /// A proxy that wants a sign-in for a moment does not end the song.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_401_that_is_not_segnos_is_tried_again() {
+        let (mut media, asked) = segno(SONG.len()).await;
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let segno = media.http.address().trim_start_matches("http://").to_owned();
+        media.http = Http::new(&proxy.local_addr().unwrap().to_string(), &device()).unwrap();
+        tokio::spawn(async move {
+            let (mut first, _) = proxy.accept().await.unwrap();
+            assert!(first.read(&mut [0; 4096]).await.unwrap() > 0);
+            let answer = b"HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+            first.write_all(answer).await.unwrap();
+            drop(first);
+            let (mut second, _) = proxy.accept().await.unwrap();
+            let mut there = tokio::net::TcpStream::connect(segno).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut second, &mut there).await;
+        });
+        let read = tokio::task::spawn_blocking(move || rest(&mut *media.open())).await.unwrap();
+        assert_eq!(read, SONG);
+        assert_eq!(*asked.lock().unwrap(), [0]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

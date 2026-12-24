@@ -430,7 +430,9 @@ impl Driver {
             self.ask(async move |http| {
                 let palette = match http.get::<Palette>(&format!("covers/{cover_id}/accent")).await {
                     Ok(palette) => Ok(Some(palette)),
-                    Err(Error::Refused { code: Code::Unavailable, .. } | Error::NoAnswer(_)) => Err(()),
+                    Err(
+                        Error::Refused { code: Code::Unavailable, .. } | Error::NoAnswer(_) | Error::NotSegno,
+                    ) => Err(()),
                     Err(Error::Refused { code: Code::Unauthorized, .. }) => {
                         return Some(Answer::Unauthorized);
                     }
@@ -766,7 +768,7 @@ async fn call(http: Http, id: String, press: Press, answers: mpsc::UnboundedSend
         }
         Err(Error::Refused { code, .. }) => Err(Failure::Refused(code)),
         // An answer nobody can read says as little as none.
-        Err(Error::NoAnswer(_) | Error::Unexpected(_)) => Err(Failure::NoAnswer),
+        Err(Error::NoAnswer(_) | Error::NotSegno | Error::Unexpected(_)) => Err(Failure::NoAnswer),
     };
     let _ = answers.send(Answer::Command { id, answer });
 }
@@ -789,9 +791,10 @@ fn is_rejection(error: &Error) -> bool {
 
 fn failure(error: Error) -> WriteFailure {
     match error {
-        Error::NoAnswer(_) | Error::Unexpected(_) | Error::Refused { code: Code::Unavailable, .. } => {
-            WriteFailure::NoAnswer
-        }
+        Error::NoAnswer(_)
+        | Error::NotSegno
+        | Error::Unexpected(_)
+        | Error::Refused { code: Code::Unavailable, .. } => WriteFailure::NoAnswer,
         Error::Refused { code: Code::VersionConflict | Code::IndexMismatch, mut problem } => {
             serde_json::from_value(problem["current"].take())
                 .map_or(WriteFailure::NoAnswer, WriteFailure::Conflict)
@@ -836,6 +839,13 @@ mod tests {
             assert!(!is_rejection(&refused(code)));
         }
         assert!(!is_rejection(&Error::NoAnswer("timeout".into())));
+        assert!(!is_rejection(&Error::NotSegno));
+    }
+
+    /// The music goes on: only Segno itself can take the lease back.
+    #[test]
+    fn a_401_that_is_not_segnos_is_no_answer_to_a_write() {
+        assert!(matches!(failure(Error::NotSegno), WriteFailure::NoAnswer));
     }
 
     /// REQ-QLT-03.
