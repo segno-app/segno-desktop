@@ -14,7 +14,7 @@
                  InputScope="Url" IsSpellCheckEnabled="False" TextChanged="OnInputChanged" />
         <TextBlock x:Name="ServerError" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-        <TextBox x:Name="UserName" Margin="0,16,0,0" Header="Username" IsSpellCheckEnabled="False" TextChanged="OnInputChanged" />
+        <TextBox x:Name="UserName" Margin="0,16,0,0" Header="User name" IsSpellCheckEnabled="False" TextChanged="OnInputChanged" />
         <PasswordBox x:Name="Password" Margin="0,16,0,0" Header="Password" PasswordRevealMode="Peek"
                      PasswordChanged="OnPasswordChanged" KeyDown="OnPasswordKeyDown" />
         <TextBlock x:Name="CredentialsError" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"

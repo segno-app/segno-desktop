@@ -9,13 +9,15 @@ using Microsoft.UI.Xaml.Input;
 namespace Segno.WinUI.Views;
 
 /// <summary>
-/// Sign in: server, username and password for a device token. The password goes to Segno once and
+/// Sign in: server, user name and password for a device token. The password goes to Segno once and
 /// is kept nowhere; with "Keep me signed in" the token goes to Windows Credential Manager.
 /// </summary>
 public sealed partial class SignInView : UserControl
 {
     /// <summary>What a development build says to any other server (REQ-QLT-05).</summary>
     public const string TestServersOnly = "A development build signs in to test servers only.";
+
+    private const string NotAnAddress = "This is not a server address. Example: https://music.example:7440";
 
     private readonly Action<SignedIn, string> _signedIn;
 
@@ -54,7 +56,7 @@ public sealed partial class SignInView : UserControl
         var device = ThisComputer.Device;
         if (SegnoClientFfiMethods.PlainAddress(Server.Text.Trim(), device) is not { } address)
         {
-            ShowError(ServerError, "This is not a server address. Example: https://music.example:7440");
+            ShowError(ServerError, NotAnAddress);
             return;
         }
         if (!AppPaths.MaySignIn(address))
@@ -89,7 +91,7 @@ public sealed partial class SignInView : UserControl
             {
                 case SignInException.Credentials: ShowError(CredentialsError, "The user name or password is wrong."); break;
                 case SignInException.TooManyAttempts: ShowError(CredentialsError, "Too many attempts. Try again in a few minutes."); break;
-                case SignInException.Address: ShowError(ServerError, "This is not a server address."); break;
+                case SignInException.Address: ShowError(ServerError, NotAnAddress); break;
                 case SignInException.NotSegno: ShowError(ServerError, "There is no Segno server at this address."); break;
                 default: ShowError(ServerError, "No Segno server answers at this address."); break;
             }

@@ -71,7 +71,7 @@ public sealed partial class SettingsPage : UserControl
         var question = new ContentDialog
         {
             Title = "Sign out?",
-            Content = "Music on this computer stops. You need your password to sign in again.",
+            Content = "Music on this PC stops. You need your password to sign in again.",
             PrimaryButtonText = "Sign out",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,

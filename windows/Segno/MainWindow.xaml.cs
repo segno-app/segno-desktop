@@ -308,7 +308,7 @@ public sealed partial class MainWindow : Window
     }
 
     private static string NotRevoked(string? host) =>
-        $"Segno did not answer. This computer may still be signed in there: see the devices at {host}.";
+        $"Segno did not answer. This PC may still be signed in there: see the devices at {host}.";
 
     /// <summary>Segno does not know the token any more.</summary>
     private async void SignedOut()
@@ -317,7 +317,7 @@ public sealed partial class MainWindow : Window
         _closing = true;
         SignInStore.Clear();
         await LeaveSignInAsync(revoke: false);
-        ((App)Application.Current).Replace(null, "This computer was signed out at Segno. Sign in again.");
+        ((App)Application.Current).Replace(null, "This PC was signed out at Segno. Sign in again.");
     }
 
     /// <summary>The present sign-in ends: the core stops and the taskbar forgets its albums. False: Segno did not
