@@ -45,6 +45,9 @@
   <ItemGroup>
     <None Include="$(AppLibmpvDist)**\*" LinkBase="" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="WarnWithoutLibmpv" BeforeTargets="BeforeBuild" Condition="!Exists('$(AppLibmpvDist)libmpv-2.dll')">
+    <Warning Text="Segno cannot start without libmpv. This builds it, in the MSYS2 shell: windows/scripts/build-libmpv.sh" />
+  </Target>
 
   <ItemGroup>
     <Content Include="Assets\Segno.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

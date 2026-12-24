@@ -20,7 +20,6 @@ namespace Segno.WinUI;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
-    public const string WindowTitle = "Segno";
     /// <summary>
     /// The smallest main window, in effective pixels: the player bar keeps a usable seek bar beside its tools, and the
     /// title bar fits Now Playing's tools beside the signs of the sections. Smaller is the mini player's job.
@@ -42,6 +41,7 @@ public sealed partial class MainWindow : Window
         Themes.HighContrast.Watch(AppWindow.Id);
         Themes.ThemeService.Apply(Themes.AlbumTheme.Brand);
         InitializeComponent();
+        Title = AppPaths.Title;
         // The window-wide shortcuts live on Root: WinUI would otherwise show their keys as a tooltip wherever the
         // pointer rests (Ctrl+Shift+M everywhere).
         Root.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
@@ -142,7 +142,7 @@ public sealed partial class MainWindow : Window
         if (property is not (null or nameof(PlaybackViewModel.Title) or nameof(PlaybackViewModel.HasEntry)
             or nameof(PlaybackViewModel.ShowsPause) or nameof(PlaybackViewModel.AlbumId))) return;
         if (_shell?.Playback is not { } playback) return;
-        Title = playback.HasEntry && playback.Title.Length > 0 ? $"{playback.Title} — {WindowTitle}" : WindowTitle;
+        Title = playback.HasEntry && playback.Title.Length > 0 ? $"{playback.Title} — {AppPaths.Title}" : AppPaths.Title;
         _taskbar?.Follow();
     }
 

@@ -1,8 +1,7 @@
 <Window x:Class="Segno.WinUI.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:animatedvisuals="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals"
-        Title="Segno">
+        xmlns:animatedvisuals="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals">
   <!-- Our own near-black base, never Mica: Windows' accent and wallpaper must not tint the window. -->
   <Grid x:Name="Root" Background="{ThemeResource WindowBaseBrush}">
     <Grid.RowDefinitions>

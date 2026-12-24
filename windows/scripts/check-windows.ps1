@@ -4,6 +4,12 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\..\.."
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
 $libmpv = if ($arch -eq 'arm64') { 'libmpv-arm64' } else { 'libmpv' }
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    throw 'The checks need ffmpeg.exe on the PATH: https://ffmpeg.org/download.html#build-windows'
+}
+if (-not (Test-Path "$root\windows\.build\$libmpv\dist\libmpv-2.dll")) {
+    throw 'The checks need libmpv. This builds it, in the MSYS2 shell: windows/scripts/build-libmpv.sh'
+}
 Push-Location $root
 try {
     # Colour is decided in the core and applied in one place of the app (REQ-COL-04).
