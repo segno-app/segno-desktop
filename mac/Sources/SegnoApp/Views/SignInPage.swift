@@ -25,7 +25,7 @@ struct SignInPage: View {
       Text("Welcome to \(model.names.app)").font(.title.bold())
       Text("Sign in to your Segno server.").foregroundStyle(.secondary)
       Form {
-        TextField("Server", text: $server, prompt: Text(verbatim: "https://music.example:7440"))
+        TextField("Server Address", text: $server, prompt: Text(verbatim: "https://music.example:7440"))
           .focused($focus, equals: .server)
         TextField("User Name", text: $user)
           .focused($focus, equals: .user)

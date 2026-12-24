@@ -53,6 +53,7 @@ use crate::{
 const LAST_WORDS: Duration = Duration::from_millis(2_500);
 /// What a development build says to any other server (REQ-QLT-05).
 const TEST_SERVERS_ONLY: &str = "A development build signs in to test servers only.";
+const NOT_AN_ADDRESS: &str = "This is not a server address.\nExample: https://music.example:7440";
 
 pub struct App {
     pub application: adw::Application,
@@ -295,7 +296,7 @@ impl App {
                 return fail(self, TEST_SERVERS_ONLY, Row::Address);
             }
             Ok(_) => {}
-            Err(_) => return fail(self, "This is not a server address.", Row::Address),
+            Err(_) => return fail(self, NOT_AN_ADDRESS, Row::Address),
         }
         self.sign_in_page().inspect(|page| page.set_busy(true));
         let (address, user) = (address.to_owned(), user.trim().to_owned());
@@ -310,7 +311,7 @@ impl App {
                         SignInError::TooManyAttempts => {
                             ("Too many attempts. Try again in a few minutes.", Row::None)
                         }
-                        SignInError::Address => ("This is not a server address.", Row::Address),
+                        SignInError::Address => (NOT_AN_ADDRESS, Row::Address),
                         SignInError::NotSegno => ("There is no Segno server at this address.", Row::Address),
                         SignInError::Failed(error) => {
                             tracing::warn!(%error, "signing in");
@@ -460,7 +461,7 @@ impl App {
     /// Segno does not know the token any more.
     fn signed_out(self: &Rc<Self>) {
         self.forget();
-        self.ask(None);
+        self.ask(Some(("This computer was signed out at Segno. Sign in again.", Row::None)));
     }
 
     fn forget(&self) {
