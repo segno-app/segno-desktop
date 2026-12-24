@@ -291,6 +291,8 @@ Plain, short English. The same thing has the same name everywhere. Capitals foll
 
 | For | Words |
 |---|---|
+| Sign-in page: title, line below, fields, button | Welcome to Segno · "Sign in to your Segno server." · Server Address, User Name, Password · Sign In |
+| Its messages | "This is not a server address. Example: https://music.example:7440" · "There is no Segno server at this address." · "No Segno server answers at this address." · "The user name or password is wrong." · "Too many attempts. Try again in a few minutes." After Segno has signed the device out: "This computer was signed out at Segno. Sign in again.", with "This PC" on Windows and "This Mac" on the Mac. Only what the system itself asks for or refuses, such as its password store or the local network, has words of its own |
 | Play button | Play · Pause · Resume (the paused live queue) · Resume Song 4 (an unfinished album) |
 | Its menu | Play from Start |
 | Beside it, on the pages of albums, artists and playlists | Shuffle |
