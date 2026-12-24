@@ -1547,7 +1547,8 @@ mod tests {
         // Closes the file.
         drop(engine);
         let played = floats(&std::fs::read(&file).unwrap());
-        std::fs::remove_file(&file).unwrap();
+        // Windows may still look into it, for viruses.
+        let _ = std::fs::remove_file(&file);
         let join = played.len() - after.len();
         assert!((1..before.len()).contains(&join), "the first song is cut off");
         let same = |played: &[f32], song: &[f32], gain: f32| {

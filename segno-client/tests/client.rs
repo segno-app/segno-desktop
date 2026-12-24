@@ -288,7 +288,7 @@ async fn an_upload_that_failed_is_tried_again() {
         }
     };
     within(sent).await;
-    std::fs::remove_dir_all(folder).unwrap();
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// REQ-BRW-11: Segno is asked for its sizes only until it has answered once.
@@ -328,7 +328,7 @@ async fn covers_on_this_computer_need_no_answer() {
     // This Segno never answers.
     let (_segno, client, _updates) = Segno::start_with(account).await;
     assert_eq!(within(client.library().cover(&cover, 100)).await.unwrap(), file);
-    std::fs::remove_dir_all(folder).unwrap();
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// REQ-BRW-10: a page can show the beginning of a list at once. When the list changed before the rest was there, nothing

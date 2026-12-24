@@ -79,6 +79,6 @@ mod tests {
         }
         let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         assert_eq!([read("segno-before.log"), read("segno.log")], ["one, two, three\n", "four\n"]);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 }

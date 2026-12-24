@@ -94,6 +94,6 @@ mod tests {
         Kept::<Vec<u8>>::open(file);
         assert_eq!(fs::read_to_string(folder.join("numbers.broken")).unwrap(), "[{");
         assert_eq!(fs::read_to_string(folder.join("numbers.broken-2")).unwrap(), "again");
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 }

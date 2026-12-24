@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(waiting(&Outbox::open(&folder, "s/1", "other", NOW)), []);
         outbox.done(&["p1".into(), "p2".into()]);
         assert_eq!(waiting(&Outbox::open(&folder, "s/1", "u", NOW)), []);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -224,7 +224,7 @@ mod tests {
         outbox.send().unwrap();
         outbox.failed(Steady(0));
         assert_eq!(outbox.again_at(), Some(Steady(2_000)), "it starts over");
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
             assert!(requests < 40, "it goes on forever");
         }
         assert_eq!(waiting(&outbox), []);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
         outbox.send().unwrap();
         outbox.rejected(Steady(0), &["p1".into()]);
         assert_eq!(outbox.send(), None);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(outbox.send().unwrap(), [play(3, NOW)], "the whole play replaces it");
         outbox.forget(StartId(8));
         assert_eq!(waiting(&open()), [play(3, NOW)]);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
         let good = serde_json::to_string(&play(1, NOW)).unwrap();
         fs::write(folder.join("plays-s-u.json"), format!(r#"[{{"playId":7}},{good}]"#)).unwrap();
         assert_eq!(waiting(&Outbox::open(&folder, "s", "u", NOW)), [play(1, NOW)]);
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -299,6 +299,6 @@ mod tests {
         outbox.plays.value.0 = (0..MOST).map(|id| play(id, NOW)).collect();
         outbox.add(StartId(0), play(MOST, NOW));
         assert_eq!((waiting(&outbox).len(), waiting(&outbox)[0].play_id.as_str()), (MOST, "p1"));
-        fs::remove_dir_all(folder).unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 }
