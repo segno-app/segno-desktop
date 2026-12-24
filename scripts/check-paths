@@ -1,0 +1,14 @@
+#!/bin/bash
+# Fails when a finished app holds a folder of the computer that built it: scripts/check-paths <folder>
+# Compressed files are searched too. Windows does the same in windows/scripts/build-release.ps1.
+set -euo pipefail
+folder=${1:?usage: check-paths <folder>}
+[[ -d $folder ]] || { echo "$folder is not a folder" >&2; exit 2; }
+source=$(cd "$(dirname "$0")/.." && pwd)
+wrong=0
+while IFS= read -r -d '' file; do
+    # What is not compressed goes through gzip as it is.
+    found=$(gzip -dcf <"$file" | LC_ALL=C grep -a -o -F -e "$HOME/" -e "$source/" -e "/home/$(id -un)/" -e "/Users/$(id -un)/" | LC_ALL=C sort | uniq -c || true)
+    [[ -z $found ]] || { printf '%s holds folders of this computer:\n%s\n' "$file" "$found" >&2; wrong=1; }
+done < <(find "$folder" -type f -print0)
+exit $wrong

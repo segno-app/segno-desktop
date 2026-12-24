@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["linux", "segno-client", "segno-client-ffi", "segno-player-mpv"]
+
+[workspace.package]
+# Of all three apps, their player and the binding. The builds for Windows and the Mac read it here too. The core has its own.
+version = "0.3.23"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"

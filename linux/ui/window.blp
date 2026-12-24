@@ -1,0 +1,91 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $SegnoWindow: Adw.ApplicationWindow {
+  width-request: 400;
+  height-request: 480;
+
+  content: Overlay {
+    child: $SegnoBackdrop backdrop {};
+
+    [overlay]
+    Adw.ToastOverlay toasts {
+      child: Stack stages {
+        transition-type: crossfade;
+
+        StackPage {
+          name: "waiting";
+
+          child: Adw.ToolbarView {
+            [top]
+            Adw.HeaderBar {
+              show-title: false;
+            }
+
+            content: Adw.Spinner {
+              width-request: 32;
+              height-request: 32;
+              halign: center;
+            };
+          };
+        }
+
+        StackPage {
+          name: "unreachable";
+
+          child: Adw.ToolbarView {
+            [top]
+            Adw.HeaderBar {
+              show-title: false;
+
+              [end]
+              MenuButton {
+                icon-name: "open-menu-symbolic";
+                tooltip-text: _("Main Menu");
+                menu-model: signed_in_menu;
+                primary: true;
+              }
+            }
+
+            content: Adw.StatusPage unreachable {
+              icon-name: "network-offline-symbolic";
+              title: _("Segno Cannot Be Reached");
+
+              child: Button {
+                label: _("Try Again");
+                halign: center;
+                action-name: "app.try-again";
+
+                styles [
+                  "pill",
+                  "suggested-action",
+                ]
+              };
+            };
+          };
+        }
+      };
+    }
+  };
+}
+
+menu signed_in_menu {
+  section {
+    item {
+      label: _("Sign Out");
+      action: "app.sign-out";
+    }
+  }
+
+  section {
+    item {
+      label: _("About Segno");
+      action: "app.about";
+    }
+
+    item {
+      label: _("Quit");
+      action: "app.quit";
+    }
+  }
+}

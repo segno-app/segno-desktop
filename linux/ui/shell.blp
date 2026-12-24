@@ -1,0 +1,202 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $SegnoShell: Adw.BreakpointBin {
+  width-request: 400;
+  height-request: 480;
+
+  // The last one that fits counts, alone.
+  // Lying over the page, the queue takes less than its width where the window has less, also while it is closed.
+  Adw.Breakpoint wide {
+    condition ("min-width: 1800sp")
+  }
+
+  Adw.Breakpoint {
+    condition ("max-width: 1099sp")
+  }
+
+  Adw.Breakpoint covered {
+    condition ("max-width: 980sp")
+
+    setters {
+      split.collapsed: true;
+      split.min-sidebar-width: 0;
+    }
+  }
+
+  Adw.Breakpoint tight {
+    condition ("max-width: 899sp")
+
+    setters {
+      split.collapsed: true;
+      split.min-sidebar-width: 0;
+    }
+  }
+
+  Adw.Breakpoint small {
+    condition ("max-width: 779sp")
+
+    setters {
+      split.collapsed: true;
+      split.min-sidebar-width: 0;
+      switcher_bar.reveal: true;
+    }
+  }
+
+  // Narrower than the smallest window is with text of the usual size.
+  Adw.Breakpoint tiny {
+    condition ("max-width: 399sp")
+
+    setters {
+      split.collapsed: true;
+      split.min-sidebar-width: 0;
+      switcher_bar.reveal: true;
+      app_name.title: "";
+    }
+  }
+
+  child: Stack views {
+    transition-type: none;
+
+    StackPage {
+      name: "library";
+
+      child: Adw.ToolbarView {
+        bottom-bar-style: raised_border;
+        styles ["library"]
+
+        content: Adw.OverlaySplitView split {
+          sidebar-position: end;
+          show-sidebar: false;
+          pin-sidebar: true;
+          min-sidebar-width: 304;
+          max-sidebar-width: 304;
+
+          content: Adw.ToolbarView page_view {
+            [top]
+            Adw.HeaderBar header {
+              [start]
+              Button back {
+                icon-name: "go-previous-symbolic";
+                tooltip-text: _("Back");
+                visible: false;
+              }
+
+              [start]
+              ToggleButton search_button {
+                icon-name: "system-search-symbolic";
+                tooltip-text: _("Search");
+              }
+
+              title-widget: Stack title {
+                hhomogeneous: false;
+
+                StackPage {
+                  name: "sections";
+
+                  child: Adw.ViewSwitcher switcher {
+                    stack: sections;
+                    policy: wide;
+                  };
+                }
+
+                StackPage {
+                  name: "name";
+
+                  child: Adw.WindowTitle app_name {
+                    title: "Segno";
+                  };
+                }
+
+                StackPage {
+                  name: "search";
+
+                  child: Adw.Clamp {
+                    maximum-size: 420;
+                    hexpand: true;
+
+                    SearchEntry search_entry {
+                      placeholder-text: _("Search Artists, Albums and Songs");
+                      hexpand: true;
+                    }
+                  };
+                }
+              };
+
+              // The first one stands at the end.
+              [end]
+              ToggleButton queue_button {
+                icon-name: "sidebar-show-right-symbolic";
+                tooltip-text: _("Queue");
+                active: bind split.show-sidebar bidirectional;
+              }
+
+              [end]
+              Adw.Bin queues_place {}
+
+              [end]
+              Adw.Bin dj_place {}
+
+              [end]
+              MenuButton {
+                icon-name: "open-menu-symbolic";
+                tooltip-text: _("Main Menu");
+                menu-model: main_menu;
+                primary: true;
+              }
+            }
+
+            [top]
+            Adw.Banner banner {
+              title: _("Connection to Segno lost. Reconnecting…");
+              button-label: _("Try Again");
+              action-name: "app.try-again";
+            }
+
+            content: Adw.NavigationView pages {
+              animate-transitions: false;
+            };
+          };
+
+          sidebar: Adw.Bin queue_place {};
+        };
+
+        [bottom]
+        Adw.Bin player_place {}
+
+        [bottom]
+        Adw.ViewSwitcherBar switcher_bar {
+          stack: sections;
+        }
+      };
+    }
+  };
+}
+
+Adw.ViewStack sections {}
+
+menu main_menu {
+  section {
+    item {
+      label: _("_Preferences");
+      action: "app.preferences";
+    }
+
+    item {
+      label: _("_Keyboard Shortcuts");
+      action: "app.shortcuts";
+    }
+
+    item {
+      label: _("_About Segno");
+      action: "app.about";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Quit");
+      action: "app.quit";
+    }
+  }
+}

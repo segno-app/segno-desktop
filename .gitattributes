@@ -1,0 +1,4 @@
+# These run in Linux or MSYS2 and keep LF on every checkout.
+*.sh       text eol=lf
+*.patch    text eol=lf
+/scripts/* text eol=lf

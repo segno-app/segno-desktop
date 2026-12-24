@@ -1,0 +1,11 @@
+name: Tools for Segno for Linux
+description: What scripts/check and scripts/package need
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update --quiet
+        sudo apt-get install --yes --no-install-recommends \
+          build-essential blueprint-compiler libadwaita-1-dev libglib2.0-dev-bin libgtk-4-dev libmpv-dev libpulse-dev \
+          ffmpeg mingw-w64

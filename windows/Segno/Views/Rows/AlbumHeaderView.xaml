@@ -1,0 +1,47 @@
+<UserControl x:Class="Segno.WinUI.Views.Rows.AlbumHeaderView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:r="using:Segno.WinUI.Views.Rows">
+  <!-- Title, artist link, header line, Resume ▾ (Play next, Add to queue in its menu), Shuffle, stars at the right,
+       then the column heads of the track list. -->
+  <StackPanel>
+    <TextBlock Style="{StaticResource DetailTitle}" FontSize="{x:Bind Page.TitleSize, Mode=OneWay}" TextWrapping="NoWrap"
+               TextTrimming="CharacterEllipsis" Text="{x:Bind Page.AlbumTitle, Mode=OneWay}" />
+    <HyperlinkButton Padding="0" Margin="0,-2,0,0" Command="{x:Bind Page.ShowArtist}">
+      <TextBlock FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource AlbumTextBrush}" Text="{x:Bind Page.ArtistName, Mode=OneWay}" />
+    </HyperlinkButton>
+    <TextBlock Margin="0,4,0,0" Style="{StaticResource Secondary}" Text="{x:Bind Page.HeaderLine, Mode=OneWay}" />
+    <c:PlayRow ButtonsGap="18">
+      <c:SplitPlayButton Glyph="{x:Bind Page.PlayGlyph, Mode=OneWay}" Label="{x:Bind Page.PlayLabel, Mode=OneWay}" Widest="{x:Bind Page.PlayWords, Mode=OneWay}" Command="{x:Bind Page.PlayPrimary}">
+        <c:SplitPlayButton.Menu>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+            <MenuFlyoutItem Text="Play from start" Command="{x:Bind Page.PlayFromStart}"
+                            Visibility="{x:Bind Page.ShowsPlayFromStart, Mode=OneWay}">
+              <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE768;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Text="Play next" Command="{x:Bind Page.PlayNext}">
+              <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Text="Add to queue" Command="{x:Bind Page.AddToQueue}">
+              <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+          </MenuFlyout>
+        </c:SplitPlayButton.Menu>
+      </c:SplitPlayButton>
+      <c:ShuffleButton Command="{x:Bind Page.Shuffle}" />
+      <RatingControl x:Name="Stars" AutomationProperties.Name="Album rating" IsClearEnabled="True" />
+    </c:PlayRow>
+    <Grid Margin="0,22,0,0" Height="32" Padding="14,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+          ColumnSpacing="12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="{x:Bind r:SongRowView.NumberWidth}" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="{x:Bind r:SongRowView.LengthWidth}" />
+      </Grid.ColumnDefinitions>
+      <TextBlock VerticalAlignment="Center" Style="{StaticResource Caption}" Text="#" />
+      <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Caption}" Text="Title" />
+      <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Style="{StaticResource Caption}" Text="Length" />
+    </Grid>
+  </StackPanel>
+</UserControl>

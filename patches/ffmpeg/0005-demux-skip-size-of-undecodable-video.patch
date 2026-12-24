@@ -1,0 +1,21 @@
+Do not wait for the size of a video stream that has no decoder.
+
+Segno's FFmpeg builds no image decoder. An embedded cover (an attached picture
+in MP4, ID3 or FLAC) then never gets a width, so avformat_find_stream_info()
+read until the probe limits or the end of the file instead of stopping early,
+and an M4A's AAC frame size was set too late for the end-padding trim. The
+pixel format check below already has the same guard.
+
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -2115,7 +2115,9 @@
+             FAIL("no decodable DTS frames");
+         break;
+     case AVMEDIA_TYPE_VIDEO:
+-        if (!avctx->width)
++        /* Without a decoder the size of an embedded cover is never learned;
++         * waiting for it would read the whole probe window. */
++        if (sti->info->found_decoder >= 0 && !avctx->width)
+             FAIL("unspecified size");
+         if (sti->info->found_decoder >= 0 && avctx->pix_fmt == AV_PIX_FMT_NONE)
+             FAIL("unspecified pixel format");

@@ -1,0 +1,31 @@
+#!/bin/bash
+# The core and its player against a real Segno: a test server only. Prints no password. Makes no sound.
+#   SEGNO_APP_TEST_SERVERS=<host> SEGNO_APP_SIGN_IN=user@address SEGNO_APP_PASSWORD_FILE=<a file that only you can read> \
+#     SEGNO_CONNECT_CLIENT=<folder> scripts/check-live
+# The account needs a library with a few albums, and for the test of an outage one song of 6 to 9 seconds and one of 20
+# or more. The tests change its queues, plays and ratings.
+# SEGNO_CONNECT_CLIENT is the folder tools/segno-connect-client of Segno for Android: a second device for the player's
+# tests, which are left out without it. A server on this computer needs no SEGNO_APP_TEST_SERVERS.
+set -euo pipefail
+: "${SEGNO_APP_SIGN_IN:?set it to user@address of a test server}" "${SEGNO_APP_PASSWORD_FILE:?set it to a file with the password}"
+[[ $SEGNO_APP_SIGN_IN == *@* ]] || { echo "SEGNO_APP_SIGN_IN is not user@address" >&2; exit 1; }
+password=$(cat "$SEGNO_APP_PASSWORD_FILE")
+address=${SEGNO_APP_SIGN_IN##*@}
+host=${address%:*} servers=${SEGNO_APP_TEST_SERVERS:-}
+[[ ",localhost,127.0.0.1,${servers// /}," == *",$host,"* ]] ||
+    { echo "$host is not in SEGNO_APP_TEST_SERVERS" >&2; exit 1; }
+client=${SEGNO_CONNECT_CLIENT:+$(cd "$SEGNO_CONNECT_CLIENT" && pwd)}
+cd "$(dirname "$0")/.."
+# Before the password is there: build scripts of other people's packages have no business with it.
+cargo test --quiet -p segno-client -p segno-player-mpv --test live --locked --no-run
+export SEGNO_ADDRESS=$address SEGNO_USER=${SEGNO_APP_SIGN_IN%@*} SEGNO_PASSWORD=$password
+
+cargo test --quiet -p segno-client --test live --locked -- --ignored --test-threads=1
+if [[ -z $client ]]; then
+    echo "SEGNO_CONNECT_CLIENT is not set: the player's tests with a second device were left out" >&2
+    exit
+fi
+export DUMMY=$client DUMMY_TOKEN=$PWD/target/dummy-token
+(cd "$DUMMY" && python3 -m segno_connect --url "http://$SEGNO_ADDRESS" --name "Segno test dummy" \
+    --token-file "$DUMMY_TOKEN" login > /dev/null)
+cargo test --quiet -p segno-player-mpv --test live --locked -- --ignored --test-threads=1

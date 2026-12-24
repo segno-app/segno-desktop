@@ -1,0 +1,10 @@
+#!/bin/bash
+# Prints what a release build gives to rustc, for CARGO_ENCODED_RUSTFLAGS: the crates' error messages name their source files, and
+# without this they would do it with the home folder of whoever built the app. Windows has the same in build-core.ps1.
+# Of two that fit, rustc takes the last.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+printf '%s\x1f%s\x1f%s' \
+    "--remap-path-prefix=$(rustc --print sysroot)=/rust" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    "--remap-path-prefix=$PWD=/segno-desktop"

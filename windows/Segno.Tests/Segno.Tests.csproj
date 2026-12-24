@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What Segno.Core decides, and that the shared core answers through its C# binding. No window, sound or server. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);DEVELOPMENT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Segno\Core\*.cs" LinkBase="Core" />
+    <Compile Include="..\Segno\Services\CredentialManager.cs" Link="CredentialManager.cs" />
+    <Compile Include="..\Segno\Services\Formatting.cs" Link="Formatting.cs" />
+    <Compile Include="..\.build\generated\segno_client_ffi.cs" Link="segno_client_ffi.cs" />
+    <None Include="$(AppCoreDll)" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(AppLibmpvDist)*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

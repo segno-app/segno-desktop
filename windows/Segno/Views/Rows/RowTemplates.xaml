@@ -1,0 +1,84 @@
+<ResourceDictionary x:Class="Segno.WinUI.Views.Rows.RowTemplates"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:p="using:Segno.WinUI.Pages"
+                    xmlns:r="using:Segno.WinUI.Views.Rows">
+  <!-- One template per row type of the browse lists, found by RowSelector as "Row." + the type's name. -->
+
+  <DataTemplate x:Key="Row.HeadingRow" x:DataType="p:HeadingRow">
+    <r:HeadingRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.AlbumTileRow" x:DataType="p:AlbumTileRow">
+    <r:AlbumTileRowView Row="{x:Bind}" Padding="0,0,0,16" />
+  </DataTemplate>
+
+  <!-- Artists -->
+  <DataTemplate x:Key="Row.ArtistShelfRow" x:DataType="p:ArtistShelfRow">
+    <r:ArtistShelfRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.ArtistsHeaderRow" x:DataType="p:ArtistsHeaderRow">
+    <Grid Margin="0,26,0,0" ColumnSpacing="10">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="240" />
+      </Grid.ColumnDefinitions>
+      <TextBlock VerticalAlignment="Center" Style="{StaticResource SectionTitle}" Text="All artists" />
+      <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Secondary}" Text="{x:Bind Page.CountText, Mode=OneWay}" />
+      <TextBox Grid.Column="2" PlaceholderText="Filter artists" AutomationProperties.Name="Filter artists" Text="{x:Bind Page.Filter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </Grid>
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.ArtistTripleRow" x:DataType="p:ArtistTripleRow">
+    <r:ArtistTripleRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.NoMatchRow" x:DataType="p:NoMatchRow">
+    <TextBlock Margin="0,24,0,0" Style="{StaticResource Secondary}" Text="{x:Bind Text}" />
+  </DataTemplate>
+
+  <!-- Artist page -->
+  <DataTemplate x:Key="Row.ArtistSectionRow" x:DataType="p:ArtistSectionRow">
+    <r:ArtistSectionRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.ArtistAlbumRow" x:DataType="p:ArtistAlbumRow">
+    <r:ArtistAlbumRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <!-- Playlist page -->
+  <DataTemplate x:Key="Row.PlaylistHeaderRow" x:DataType="p:PlaylistHeaderRow">
+    <r:PlaylistHeaderView Page="{x:Bind Page}" />
+  </DataTemplate>
+
+  <!-- Search -->
+  <DataTemplate x:Key="Row.SearchHeadingRow" x:DataType="p:SearchHeadingRow">
+    <r:SearchHeadingRowView Row="{x:Bind}" />
+  </DataTemplate>
+  <DataTemplate x:Key="Row.SearchTilesRow" x:DataType="p:SearchTilesRow">
+    <r:SearchTilesRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <!-- Album page -->
+  <DataTemplate x:Key="Row.DiscRow" x:DataType="p:DiscRow">
+    <r:DiscRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.AlbumSongRow" x:DataType="p:AlbumSongRow">
+    <r:AlbumSongRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.SongRow" x:DataType="p:SongRow">
+    <r:ListSongRowView Song="{x:Bind Item}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.SearchSongRow" x:DataType="p:SearchSongRow">
+    <r:SearchSongRowView Row="{x:Bind}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="Row.Empty">
+    <Grid Height="0" />
+  </DataTemplate>
+</ResourceDictionary>

@@ -1,0 +1,8 @@
+[bindings.csharp]
+namespace = "Segno.Client"
+cdylib_name = "segno_client_ffi"
+access_modifier = "public"
+
+[bindings.swift]
+module_name = "SegnoClient"
+ffi_module_name = "SegnoClientFFI"

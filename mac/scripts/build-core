@@ -1,0 +1,41 @@
+#!/bin/zsh
+# Builds the shared core with its player into .build/core/<debug|release>, and writes its Swift binding. After every change
+# to the core. Needs Rust and scripts/build-libmpv.
+set -euo pipefail
+mac="${0:A:h:h}"
+kind="${1:-debug}"
+[[ "$kind" == (debug|release) ]] || { print -u2 "usage: build-core [debug|release]"; exit 2 }
+how=(--locked)
+if [[ "$kind" == release ]]; then
+  how+=(--release)
+  flags="$("$mac/../scripts/release-flags")"
+fi
+
+export MACOSX_DEPLOYMENT_TARGET=26.0 LIBRARY_PATH="$mac/.build/libmpv/prefix/lib"
+cd "$mac/.."
+(
+  [[ -z "${flags:-}" ]] || export CARGO_ENCODED_RUSTFLAGS="$flags"
+  cargo build --quiet -p segno-client-ffi "${how[@]}"
+)
+library=libsegno_client_ffi.dylib
+built="$mac/.build/core/$kind"
+mkdir -p "$built"
+cp "target/$kind/$library" "$built/$library.new"
+install_name_tool -id "@rpath/$library" "$built/$library.new"
+# The change of name broke the linker's signature.
+codesign --force --sign - "$built/$library.new" 2> >(grep -v "replacing existing signature" >&2)
+mv "$built/$library.new" "$built/$library"
+ln -sf "$mac/.build/libmpv/prefix/lib/"{libmpv.2,libgraphite2.3}.dylib "$built/"
+
+written="$mac/.build/binding"
+rm -rf "$written"
+CARGO_TARGET_DIR="$mac/.build/bindgen" cargo run --quiet --locked --manifest-path "$mac/scripts/bindgen/Cargo.toml" -- \
+  generate --library "$built/$library" --language swift --no-format --out-dir "$written"
+# Two modules: the C border, and the Swift on top of it. Only what changed is written, or all of the app is compiled again.
+put() {
+  mkdir -p "${2:h}"
+  cmp -s "$written/$1" "$2" || cp "$written/$1" "$2"
+}
+put SegnoClient.swift "$mac/Sources/SegnoClient/SegnoClient.swift"
+put SegnoClientFFI.h "$mac/Sources/SegnoClientFFI/SegnoClientFFI.h"
+put SegnoClientFFI.modulemap "$mac/Sources/SegnoClientFFI/module.modulemap"

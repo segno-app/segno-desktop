@@ -1,0 +1,141 @@
+<UserControl x:Class="Segno.WinUI.Views.HomePage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:p="using:Segno.WinUI.Pages">
+  <UserControl.Resources>
+    <DataTemplate x:Key="WallTile" x:DataType="p:AlbumTile">
+      <c:AlbumCard Item="{x:Bind Item}" LargestCover="100" CoverSize="{x:Bind Size}" ShowText="False" Hovered="OnWallHovered" />
+    </DataTemplate>
+    <DataTemplate x:Key="ShelfCard" x:DataType="p:AlbumTile">
+      <c:AlbumCard Item="{x:Bind Item}" LargestCover="170" CoverSize="{x:Bind Size}" ShowYear="False" />
+    </DataTemplate>
+    <DataTemplate x:Key="BestTile" x:DataType="p:AlbumTile">
+      <c:AlbumCard Item="{x:Bind Item}" LargestCover="116" ShowRating="False" CoverSize="{x:Bind Size}" ShowText="False" Hovered="OnBestHovered" />
+    </DataTemplate>
+    <DataTemplate x:Key="PlaylistTile" x:DataType="p:PlaylistItem">
+      <c:PlaylistCard Item="{x:Bind}" />
+    </DataTemplate>
+    <Style x:Key="ShelfStep" TargetType="Button">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="{StaticResource SymbolThemeFontFamily}" />
+      <Setter Property="FontSize" Value="10" />
+    </Style>
+  </UserControl.Resources>
+
+  <!-- Home: every shelf starts at the same left edge and ends at the right one. -->
+  <ScrollViewer x:Name="Scroller">
+    <StackPanel x:Name="Body" Padding="24,16,24,24">
+      <c:LoadError Margin="0,0,0,14" Title="Couldn't load Home"
+                   Message="{x:Bind Page.Failure, Mode=OneWay}" IsOpen="{x:Bind Page.HasFailure, Mode=OneWay}" Retry="{x:Bind Page.ReloadCommand}" />
+
+      <!-- Recently played: the newest album that is not playing, the heading beside it, two rows of about 90 below that end
+           level with it. -->
+      <Grid Visibility="{x:Bind Page.ShowWall, Mode=OneWay}" ColumnSpacing="24">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <c:ShelfPlaceholder x:Name="HeroWaits" Visibility="{x:Bind Page.WallWaits, Mode=OneWay}" />
+        <c:AlbumCard x:Name="Hero" ShowText="False" Item="{x:Bind Page.Hero, Mode=OneWay}" LargestCover="250" CoverSize="236"
+                     VerticalAlignment="Top" Hovered="OnWallHovered" ToolTipService.ToolTip="{x:Bind Page.HeroTip, Mode=OneWay}" Visibility="{x:Bind Page.HasHero, Mode=OneWay}" />
+        <Grid Grid.Column="1" RowSpacing="14" Visibility="{x:Bind Page.ShowBeside, Mode=OneWay}">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="28" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Text="Recently played" />
+            <TextBlock x:Name="WallName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.AccessibilityView="Raw" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Page.Wall.HasPages, Mode=OneWay}">
+              <Button Style="{StaticResource ShelfStep}" Content="&#xE76B;" Command="{x:Bind Page.Wall.Previous}" ToolTipService.ToolTip="Newer" AutomationProperties.Name="Newer" />
+              <Button Style="{StaticResource ShelfStep}" Content="&#xE76C;" Command="{x:Bind Page.Wall.Next}" ToolTipService.ToolTip="Older" AutomationProperties.Name="Older" />
+            </StackPanel>
+          </Grid>
+          <c:ShelfPlaceholder x:Name="WallWaits" Grid.Row="1" Visibility="{x:Bind Page.WallWaits, Mode=OneWay}" />
+          <ItemsRepeater x:Name="WallRepeater" Grid.Row="1" VerticalAlignment="Top" ElementPrepared="OnTilePrepared"
+                         ItemsSource="{x:Bind Page.Wall.Visible, Mode=OneWay}" ItemTemplate="{StaticResource WallTile}">
+            <ItemsRepeater.Layout>
+              <c:ShelfLayout x:Name="WallLayout" Rows="2" RowGap="14" />
+            </ItemsRepeater.Layout>
+          </ItemsRepeater>
+        </Grid>
+      </Grid>
+
+      <!-- New in library: cards of about 148, 24 apart. -->
+      <StackPanel Margin="0,28,0,0" Visibility="{x:Bind Page.ShowNew, Mode=OneWay}">
+        <Grid Height="28">
+          <TextBlock Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Text="New in library" />
+          <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4">
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76B;" Command="{x:Bind Page.NewShelf.Previous}" AutomationProperties.Name="Newer"
+                    Visibility="{x:Bind Page.NewShelf.HasPages, Mode=OneWay}" />
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76C;" Command="{x:Bind Page.NewShelf.Next}" AutomationProperties.Name="Older"
+                    Visibility="{x:Bind Page.NewShelf.HasPages, Mode=OneWay}" />
+          </StackPanel>
+        </Grid>
+        <c:ShelfPlaceholder x:Name="NewWaits" Margin="0,8,0,-8" Visibility="{x:Bind Page.NewWaits, Mode=OneWay}" />
+        <ItemsRepeater x:Name="NewRepeater" Margin="0,8,0,0" ElementPrepared="OnTilePrepared" ItemsSource="{x:Bind Page.NewShelf.Visible, Mode=OneWay}" ItemTemplate="{StaticResource ShelfCard}">
+          <ItemsRepeater.Layout>
+            <c:ShelfLayout x:Name="NewLayout" />
+          </ItemsRepeater.Layout>
+        </ItemsRepeater>
+      </StackPanel>
+
+      <!-- Best new: two rows of covers of about 104, 18 apart; a hover names the album beside the heading. -->
+      <StackPanel Margin="0,28,0,0" Visibility="{x:Bind Page.ShowBest, Mode=OneWay}">
+        <Grid Height="28" ColumnSpacing="12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <TextBlock Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Text="Best new" />
+          <TextBlock x:Name="BestName" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
+                     AutomationProperties.AccessibilityView="Raw" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Page.BestShelf.HasPages, Mode=OneWay}">
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76B;" Command="{x:Bind Page.BestShelf.Previous}" AutomationProperties.Name="Newer" />
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76C;" Command="{x:Bind Page.BestShelf.Next}" AutomationProperties.Name="Older" />
+          </StackPanel>
+        </Grid>
+        <c:ShelfPlaceholder x:Name="BestWaits" Margin="0,8,0,-8" Visibility="{x:Bind Page.BestWaits, Mode=OneWay}" />
+        <ItemsRepeater x:Name="BestRepeater" Margin="0,8,0,0" ElementPrepared="OnTilePrepared" ItemsSource="{x:Bind Page.BestShelf.Visible, Mode=OneWay}"
+                       ItemTemplate="{StaticResource BestTile}">
+          <ItemsRepeater.Layout>
+            <c:ShelfLayout x:Name="BestLayout" RowGap="18" />
+          </ItemsRepeater.Layout>
+        </ItemsRepeater>
+      </StackPanel>
+
+      <!-- Playlists: a small picture with the name beside it, three rows of up to three. -->
+      <StackPanel Margin="0,28,0,0" Visibility="{x:Bind Page.ShowPlaylists, Mode=OneWay}">
+        <Grid Height="28">
+          <TextBlock Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Text="Playlists" />
+          <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4">
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76B;" Command="{x:Bind Page.PlaylistShelf.Previous}" AutomationProperties.Name="Previous playlists"
+                    Visibility="{x:Bind Page.PlaylistShelf.HasPages, Mode=OneWay}" />
+            <Button Style="{StaticResource ShelfStep}" Content="&#xE76C;" Command="{x:Bind Page.PlaylistShelf.Next}" AutomationProperties.Name="More playlists"
+                    Visibility="{x:Bind Page.PlaylistShelf.HasPages, Mode=OneWay}" />
+          </StackPanel>
+        </Grid>
+        <ItemsRepeater x:Name="PlaylistRepeater" Margin="0,4,0,0" ElementPrepared="OnTilePrepared"
+                       ItemsSource="{x:Bind Page.PlaylistShelf.Visible, Mode=OneWay}" ItemTemplate="{StaticResource PlaylistTile}">
+          <ItemsRepeater.Layout>
+            <c:ShelfLayout x:Name="PlaylistLayout" />
+          </ItemsRepeater.Layout>
+        </ItemsRepeater>
+      </StackPanel>
+
+      <TextBlock Margin="0,60,0,0" HorizontalAlignment="Center" Style="{StaticResource Secondary}"
+                 Text="Nothing here yet. Play an album and it shows up here."
+                 Visibility="{x:Bind Page.IsEmptyShown, Mode=OneWay}" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

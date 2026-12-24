@@ -1,0 +1,22 @@
+<UserControl x:Class="Segno.WinUI.Views.SearchPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:r="using:Segno.WinUI.Views.Rows">
+  <UserControl.Resources>
+    <r:RowSelector x:Key="Rows" />
+  </UserControl.Resources>
+  <ScrollViewer x:Name="Scroller">
+    <StackPanel Padding="24,10,24,24">
+      <Grid BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+            Visibility="{x:Bind Page.FoundSomething, Mode=OneWay}">
+        <SelectorBar x:Name="TabBar" Padding="0" SelectionChanged="OnTabChanged" />
+      </Grid>
+      <c:LoadError Margin="0,14,0,0" Title="Couldn't search"
+                   Message="{x:Bind Page.Failure, Mode=OneWay}" IsOpen="{x:Bind Page.HasFailure, Mode=OneWay}" Retry="{x:Bind Page.ReloadCommand}" />
+      <c:EmptyNotice Margin="0,140,0,0" Glyph="&#xE721;" Heading="{x:Bind Page.NothingWords, Mode=OneWay}" Help="Try a different search."
+                     Visibility="{x:Bind Page.FoundNothing, Mode=OneWay}" />
+      <ItemsRepeater x:Name="Results" ItemsSource="{x:Bind Page.Rows}" ItemTemplate="{StaticResource Rows}" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

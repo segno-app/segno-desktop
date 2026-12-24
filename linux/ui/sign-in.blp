@@ -1,0 +1,101 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $SegnoSignIn: Adw.Bin {
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-title: false;
+
+      [end]
+      MenuButton {
+        icon-name: "open-menu-symbolic";
+        tooltip-text: _("Main Menu");
+        menu-model: menu;
+        primary: true;
+      }
+    }
+
+    content: Adw.StatusPage {
+      icon-name: "io.github.segno_app.Segno";
+      title: _("Sign In to Segno");
+      description: _("Your music comes from your own Segno server.");
+
+      child: Adw.Clamp {
+        maximum-size: 400;
+
+        child: Box {
+          orientation: vertical;
+
+          ListBox {
+            selection-mode: none;
+
+            styles [
+              "boxed-list",
+            ]
+
+            Adw.EntryRow address {
+              title: _("Server Address");
+              input-purpose: url;
+              activates-default: true;
+            }
+
+            Adw.EntryRow user {
+              title: _("User Name");
+              activates-default: true;
+            }
+
+            Adw.PasswordEntryRow password {
+              title: _("Password");
+              activates-default: true;
+            }
+          }
+
+          Label error {
+            visible: false;
+            margin-top: 12;
+            wrap: true;
+            justify: center;
+
+            styles [
+              "error",
+            ]
+          }
+
+          Button sign_in {
+            halign: center;
+            margin-top: 18;
+            sensitive: false;
+
+            child: Stack busy {
+              Label {
+                label: _("Sign In");
+              }
+
+              Adw.Spinner spinner {}
+            };
+
+            styles [
+              "pill",
+              "suggested-action",
+            ]
+          }
+        };
+      };
+    };
+  };
+}
+
+menu menu {
+  section {
+    item {
+      label: _("About Segno");
+      action: "app.about";
+    }
+
+    item {
+      label: _("Quit");
+      action: "app.quit";
+    }
+  }
+}

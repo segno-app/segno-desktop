@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Only the parts the app uses: WinUI (with InteractiveExperiences and Base) and Foundation. The all-in-one
+         Microsoft.WindowsAppSDK also brings the AI, ML, Search and Widgets parts, about 55 MB unused. -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <PackageVersion Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" />
+    <PackageVersion Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+  </ItemGroup>
+</Project>

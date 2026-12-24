@@ -1,0 +1,31 @@
+#!/bin/zsh
+# Proves that a built app is signed, that it needs nothing of the machine that built it (REQ-MAC-10), and that the player
+# engine in it starts. Every library is a part of macOS or lies in the app, and the app looks nowhere else.
+set -euo pipefail
+app="${1:?usage: check-bundle <app>}"
+app="${app:A}"
+frameworks="$app/Contents/Frameworks"
+wrong=0
+fail() { print -u2 -- "$1"; wrong=1 }
+
+codesign --verify --deep --strict "$app"
+main=("$app/Contents/MacOS/"*)
+for part in $main "$frameworks/"*; do
+  for library in ${(f)"$(otool -L "$part" | awk 'NR > 1 { print $1 }')"}; do
+    case "$library" in
+      /usr/lib/*|/System/Library/*) ;;
+      @rpath/*) [[ -f "$frameworks/${library#@rpath/}" ]] || fail "${part:t} needs $library, which is not in the app" ;;
+      *) fail "${part:t} uses $library" ;;
+    esac
+  done
+  for folder in ${(f)"$(otool -l "$part" | awk '$1 == "path" { print $2 }')"}; do
+    [[ "$folder" == (@executable_path/../Frameworks|/usr/lib/swift) ]] || fail "${part:t} looks for libraries in $folder"
+  done
+done
+otool -l "$main" | grep -F "path @executable_path/../Frameworks " >/dev/null || fail "the app does not look in its own Frameworks"
+
+probe="$(mktemp -d)/load-player"
+trap 'rm -rf "${probe:h}"' EXIT
+xcrun clang "${0:A:h}/load-player.c" -Wl,-rpath,"$frameworks" -o "$probe"
+"$probe" "$frameworks" "$(awk '$1 == "mpv" { print $2 }' "$app/Contents/Resources/Licenses/BundledLibraries.txt")" || wrong=1
+exit $wrong

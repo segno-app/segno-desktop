@@ -1,0 +1,117 @@
+<UserControl x:Class="Segno.WinUI.Views.SettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="Card" TargetType="Grid">
+      <Setter Property="MinHeight" Value="64" />
+      <Setter Property="Margin" Value="0,0,0,4" />
+      <Setter Property="Padding" Value="18,10,16,10" />
+      <Setter Property="ColumnSpacing" Value="16" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style x:Key="Group" TargetType="TextBlock">
+      <Setter Property="Margin" Value="0,18,0,8" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style x:Key="CardIcon" TargetType="FontIcon">
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+  </UserControl.Resources>
+
+  <!-- Settings: the Mac's status window as a page of cards. A column of at most 1000 that fills a
+       narrower window and is centred in a wider one, so a row's label and its control stay close together; no page
+       title (no page has one). -->
+  <ScrollViewer x:Name="Scroller" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel x:Name="Column" Padding="24,16,24,32" HorizontalAlignment="Left">
+
+      <TextBlock Style="{StaticResource Group}" Text="Server" />
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="&#xE968;" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="{x:Bind Status.Server, Mode=OneWay}" />
+          <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{x:Bind ServerLine}" />
+          <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Foreground="{x:Bind Status.ConnectionBrush, Mode=OneWay}"
+                     Text="{x:Bind Status.ConnectionDetail, Mode=OneWay}" Visibility="{x:Bind Status.HasConnectionDetail, Mode=OneWay}" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Content="Reconnect" Command="{x:Bind Status.Reconnect}" />
+          <Button Content="Sign out…" Click="OnSignOut" />
+        </StackPanel>
+      </Grid>
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="{x:Bind Page.Services.Shell.Playback.ThisDeviceGlyph}"  />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="This device" />
+          <TextBlock Style="{StaticResource Caption}" Text="Shown to your other devices in Play on" />
+        </StackPanel>
+        <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Secondary}" Text="{x:Bind DeviceLine}" />
+      </Grid>
+
+      <TextBlock Style="{StaticResource Group}" Text="Playback" />
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="&#xE740;" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="Show Now Playing when idle" />
+          <TextBlock Style="{StaticResource Caption}" Text="After a minute without input while music plays, sooner in the background" />
+        </StackPanel>
+        <ToggleSwitch Grid.Column="2" MinWidth="0" VerticalAlignment="Center"
+                      IsOn="{x:Bind Page.Services.Shell.ShowNowPlayingWhenIdle, Mode=TwoWay}"
+                      AutomationProperties.Name="Show Now Playing when idle" />
+      </Grid>
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="&#xE7C4;" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="Keep playing when the window is closed" />
+          <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                     Text="Closing the window while music plays minimises it to the taskbar. Ctrl+Q or Quit Segno in the taskbar menu quits." />
+        </StackPanel>
+        <ToggleSwitch Grid.Column="2" MinWidth="0" VerticalAlignment="Center" IsOn="{x:Bind Page.Services.Shell.KeepPlayingWhenClosed, Mode=TwoWay}"
+                      AutomationProperties.Name="Keep playing when the window is closed" />
+      </Grid>
+
+      <TextBlock Style="{StaticResource Group}" Text="Artist pages" />
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="&#xF168;" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="Group by type" />
+          <TextBlock Style="{StaticResource Caption}" Text="Albums, EPs, singles and every other kind of release under a heading of its own" />
+        </StackPanel>
+        <ToggleSwitch Grid.Column="2" MinWidth="0" VerticalAlignment="Center" IsOn="{x:Bind Page.Services.Shell.GroupsByType, Mode=TwoWay}"
+                      AutomationProperties.Name="Group by type" />
+      </Grid>
+
+      <TextBlock Style="{StaticResource Group}" Text="About" />
+      <Grid Style="{StaticResource Card}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <FontIcon Style="{StaticResource CardIcon}" Glyph="&#xE946;" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="{x:Bind AboutTitle}" />
+          <TextBlock Style="{StaticResource Caption}" Text="{x:Bind AboutLine}" />
+          <TextBlock Style="{StaticResource Caption}" Text="{x:Bind Copyright}" />
+        </StackPanel>
+        <Button x:Name="CopyButton" Grid.Column="2" VerticalAlignment="Center" Content="Copy diagnostics" Click="OnCopy" />
+      </Grid>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

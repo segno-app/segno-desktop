@@ -1,0 +1,23 @@
+[package]
+name = "segno-client-ffi"
+description = "segno-client and its player for C# and Swift, as one library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+segno-client = { path = "../segno-client" }
+segno-player-mpv = { path = "../segno-player-mpv" }
+thiserror = "2"
+tokio = { version = "1.55", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+# The version that the C# generator supports: uniffi-bindgen-cs v0.12.1+v0.32.2.
+uniffi = "=0.32.2"

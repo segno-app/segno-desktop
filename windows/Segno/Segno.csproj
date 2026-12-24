@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>Segno.WinUI</RootNamespace>
+    <AssemblyName>Segno</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The app's mark: the exe, the taskbar, Alt+Tab and the jump list use it. -->
+    <ApplicationIcon>Assets\Segno.ico</ApplicationIcon>
+    <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged, with the Windows App SDK runtime beside the app: nothing to install first. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' == 'win-arm64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <!-- .NET is bundled, so there is nothing to install first. The release (scripts/build-release.ps1) trims it: the app's
+         own assemblies stay whole (partial), the shell's [ComImport] interop (WindowsShell) stays enabled, and the trim
+         analysis warnings that it brings are not errors. JSON goes through StoredJson, without reflection. -->
+    <SelfContained>true</SelfContained>
+    <TrimMode>partial</TrimMode>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Program.cs has the entry point: one instance only (SingleInstance), then the XAML application. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- Every build is a development build, with its own folder, sign-in and name, unless the release script says so. -->
+    <DefineConstants Condition="'$(AppRelease)' != 'true' Or '$(AppDevelopment)' == 'true'">$(DefineConstants);DEVELOPMENT</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <!-- CsWinRT finds its ABI helpers by reflection when it marshals a collection to XAML (ItemsSource): trimmed, binding
+       an ObservableCollection throws. Its runtime is kept whole. -->
+  <ItemGroup>
+    <TrimmerRootAssembly Include="WinRT.Runtime" />
+  </ItemGroup>
+  <!-- The core: its C# (generated) and its DLL, from scripts/build-core.ps1. -->
+  <ItemGroup>
+    <Compile Include="..\.build\generated\segno_client_ffi.cs" Link="Generated\segno_client_ffi.cs" />
+    <None Include="$(AppCoreDll)" Link="segno_client_ffi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- libmpv-2.dll and its licences from scripts/build-libmpv.sh, for the target architecture (Directory.Build.targets). -->
+  <ItemGroup>
+    <None Include="$(AppLibmpvDist)**\*" LinkBase="" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\Segno.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\SegnoLogo-48.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\SegnoLogo-256.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+  </ItemGroup>
+</Project>

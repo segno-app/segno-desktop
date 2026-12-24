@@ -1,0 +1,37 @@
+#!/bin/bash
+# Everything a commit must pass. Silent and without a network, apart from fetching dependencies.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+missing=()
+command -v x86_64-w64-mingw32-gcc >/dev/null || missing+=(mingw-w64)
+command -v ffmpeg >/dev/null || missing+=(ffmpeg)
+if ((${#missing[@]})); then
+    echo "Something is missing for the checks. This installs it:" >&2
+    echo "  sudo apt install ${missing[*]}" >&2
+    exit 1
+fi
+
+# REQ-LIB-01: the core knows no user interface, desktop service or player.
+forbidden='gtk|gdk|gio|glib|adwaita|zbus|dbus|winui|windows-ui|mpv|mpris|oo7'
+if cargo tree -p segno-client --edges normal,build --target all --prefix none --format '{p}' |
+    grep -E "^($forbidden)[a-z0-9_-]* v"; then
+    echo "segno-client must not depend on the above" >&2
+    exit 1
+fi
+
+# Colour is decided in the core and applied in one place of the app (REQ-COL-04).
+if grep -rnE '#[0-9a-fA-F]{6}\b|rgba?\(|accent-(bg|fg)?-?color|RGBA::' linux/src linux/ui \
+    --include='*.rs' --include='*.blp' --include='*.css' | grep -v '^linux/src/theme/'; then
+    echo "colour belongs into linux/src/theme" >&2
+    exit 1
+fi
+
+cargo fmt --all --check
+# REQ-LIB-05, beside the rest because it has a build folder of its own.
+cargo check --quiet -p segno-client -p segno-player-mpv --target x86_64-pc-windows-gnu --locked &
+windows=$!
+cargo clippy --quiet --workspace --all-targets --locked -- -D warnings
+cargo test --quiet --workspace --locked
+wait "$windows"
+echo "all checks passed"

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Prints the licences of the Rust crates in what a package of this workspace becomes, for the installed app:
+#   scripts/crate-licences <package> [target]
+# Windows does the same in windows/scripts/build-release.ps1.
+set -euo pipefail
+package=${1:?usage: crate-licences <package> [target]}
+target=${2:-$(rustc -vV | sed -n 's/^host: //p')}
+cd "$(dirname "$0")/.."
+
+echo "The Rust crates in this program, each with its licence and where its source is."
+cargo tree --locked -p "$package" --target "$target" -e normal --prefix none -f '{p}|{l}|{r}' |
+    sed 's/ (\*)$//; s/^\([^ |]* v[^ |]*\)[^|]*/\1/' | grep -v '^segno-' | LC_ALL=C sort -u |
+    while IFS='|' read -r crate licence source; do
+        printf '\n==== %s, %s\nSource: %s\n' "$crate" "$licence" "${source:-https://crates.io/crates/${crate%% *}}"
+        # Kept by cargo as name-version.
+        folder=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"${crate/ v/-}" | head -1)
+        find -L "$folder" -maxdepth 1 -type f \
+            \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'unlicense*' \) | LC_ALL=C sort |
+            while read -r file; do
+                echo
+                cat "$file"
+            done
+    done

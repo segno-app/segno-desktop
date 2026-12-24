@@ -1,0 +1,155 @@
+<UserControl x:Class="Segno.WinUI.Views.QueuePane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:vm="using:Segno.WinUI.ViewModels"
+             xmlns:local="using:Segno.WinUI.Views"
+             >
+  <UserControl.Resources>
+    <DataTemplate x:Key="AlbumHeader" x:DataType="vm:QueueAlbumHeader">
+      <Grid MinHeight="56" Margin="0,10,0,0" Padding="12,4" ColumnSpacing="12" Background="Transparent">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="44" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <c:CoverImage Width="44" Height="44" CoverId="{x:Bind CoverId}" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album}" />
+          <c:AlbumLine Facts="{x:Bind Facts}" />
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="DiscHeader" x:DataType="vm:QueueDiscHeader">
+      <Grid MinHeight="28" Padding="12,0" ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Title}" />
+        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="Song" x:DataType="vm:QueueSongRow">
+      <Grid MinHeight="{x:Bind local:QueuePane.SongHeight}" Padding="8,0,12,0" ColumnSpacing="12" CornerRadius="4" Background="Transparent">
+        <Grid.ColumnDefinitions>
+          <!-- Three digits. -->
+          <ColumnDefinition Width="{x:Bind local:QueuePane.NumberWidth}" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right"
+                   VerticalAlignment="Center" Text="{x:Bind Number}" Visibility="{x:Bind ShowsNumber, Mode=OneWay}" />
+        <FontIcon FontSize="12" HorizontalAlignment="Right" Foreground="{x:Bind c:MarkedName.Fill(CurrentIsLocal), Mode=OneWay}"
+                  Glyph="{x:Bind CurrentGlyph, Mode=OneWay}" Visibility="{x:Bind IsCurrent, Mode=OneWay}" />
+        <TextBlock Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                   Foreground="{x:Bind local:QueuePane.TitleFill(IsCurrent), Mode=OneWay}">
+          <Run Text="{x:Bind Title}" /><Run Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
+               Text="{x:Bind local:QueuePane.Credit(BlockArtist)}" />
+        </TextBlock>
+        <TextBlock Grid.Column="2" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                   VerticalAlignment="Center" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <!-- A song outside album blocks (as on the Mac): its 30 cover, the title over "artist · album",
+         the length; the playing mark before the title, never on the cover. -->
+    <DataTemplate x:Key="LooseSong" x:DataType="vm:QueueSongRow">
+      <Grid MinHeight="36" Padding="12,1" ColumnSpacing="8" CornerRadius="4" Background="Transparent">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="30" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <c:CoverImage Width="30" Height="30" CoverId="{x:Bind CoverId}" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <FontIcon Margin="0,0,4,0" FontSize="11" Glyph="{x:Bind CurrentGlyph, Mode=OneWay}" Foreground="{x:Bind c:MarkedName.Fill(CurrentIsLocal), Mode=OneWay}"
+                      Visibility="{x:Bind IsCurrent, Mode=OneWay}" />
+            <TextBlock Grid.Column="1" FontSize="13" TextTrimming="CharacterEllipsis" Text="{x:Bind Title}"
+                       Foreground="{x:Bind local:QueuePane.TitleFill(IsCurrent), Mode=OneWay}" />
+          </Grid>
+          <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                     Text="{x:Bind LooseDetail}" />
+        </StackPanel>
+        <TextBlock Grid.Column="2" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                   VerticalAlignment="Center" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <local:QueueRowSelector x:Key="RowSelector" AlbumHeader="{StaticResource AlbumHeader}"
+                            DiscHeader="{StaticResource DiscHeader}" Song="{StaticResource Song}" LooseSong="{StaticResource LooseSong}" />
+  </UserControl.Resources>
+
+  <!-- The queue pane over the page's right side. -->
+  <Grid Padding="8,10,8,0" Background="{ThemeResource PaneBrush}" BorderBrush="{ThemeResource LineSoftBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <!-- "Queue", the summary, Save and New. The summary is never cut: where it does not fit beside the heading it goes
+         on a line of its own under it (QueuePane.FitSummary). No close button: the player bar's queue toggle closes it. -->
+    <Grid x:Name="Header" Padding="12,0,8,0" ColumnSpacing="10" SizeChanged="OnHeaderSizeChanged">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <TextBlock x:Name="HeaderTitle" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Text="Queue" />
+      <TextBlock x:Name="SummaryText" Grid.Column="1" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,4,0,0"
+                 TextTrimming="None" Text="{x:Bind Queue.Summary, Mode=OneWay}" />
+      <StackPanel x:Name="HeaderButtons" Grid.Column="2" Orientation="Horizontal" Spacing="2">
+        <Button Style="{StaticResource PaneButton}" Content="&#xE74E;" Command="{x:Bind Shell.SaveQueueAsPlaylist}"
+                ToolTipService.ToolTip="Save as playlist" AutomationProperties.Name="Save as playlist" />
+        <Button Style="{StaticResource PaneButton}" Content="&#xE710;" Command="{x:Bind Shell.NewQueue}"
+                ToolTipService.ToolTip="New queue (Ctrl+Backspace)" AutomationProperties.Name="New queue" />
+      </StackPanel>
+    </Grid>
+
+    <!-- Empty: the queue glyph in a soft circle, a heading, one help line and one action, a
+         third down the column. While something is dragged over it the whole column is the drop target: a dashed
+         outline in the album colour, a plus, "Drop to add" and what comes. -->
+    <Grid x:Name="EmptyState" Grid.Row="1" Margin="0,10,0,8" Background="Transparent" AllowDrop="True"
+          DragOver="OnEmptyDragOver" DragLeave="OnEmptyDragLeave" Drop="OnEmptyDrop" Visibility="{x:Bind Queue.IsEmpty, Mode=OneWay}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="1*" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="2*" />
+      </Grid.RowDefinitions>
+      <Rectangle x:Name="EmptyOutline" Grid.RowSpan="3" RadiusX="8" RadiusY="8" Stroke="{ThemeResource AlbumAccentBrush}"
+                 StrokeThickness="1.5" StrokeDashArray="4,3" Visibility="Collapsed" />
+      <StackPanel Grid.Row="1" HorizontalAlignment="Center" Spacing="6" Padding="16,0" MaxWidth="300">
+        <Grid Width="72" Height="72" HorizontalAlignment="Center" Margin="0,0,0,10">
+          <Ellipse Fill="{ThemeResource LineSoftBrush}" />
+          <FontIcon x:Name="EmptyGlyph" FontSize="36" Glyph="&#xE8FD;" Foreground="{ThemeResource InkSoftBrush}" />
+        </Grid>
+        <TextBlock x:Name="EmptyHeading" HorizontalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="Nothing queued" />
+        <TextBlock x:Name="EmptyHelp" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Drag albums, songs or artists here, or let a DJ choose." />
+        <Button x:Name="StartDjButton" HorizontalAlignment="Center" Margin="0,10,0,0" Content="Start a DJ" Click="OnStartDj" />
+      </StackPanel>
+    </Grid>
+    <!-- Drag to reorder: songs, or an album or disc by its header; the selection moves together. -->
+    <ListView x:Name="Rows" Grid.Row="1" Margin="0,10,0,0" ItemsSource="{x:Bind Queue.Rows}" SelectionMode="Extended"
+              ItemTemplateSelector="{StaticResource RowSelector}" AutomationProperties.Name="Queue"
+              CanDragItems="True" AllowDrop="True" DragItemsStarting="OnDragStarting" DragItemsCompleted="OnDragCompleted"
+              DragOver="OnDragOver" DragLeave="OnDragLeave" Drop="OnDrop">
+      <ListView.ItemContainerStyle>
+        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="Padding" Value="0" />
+          <Setter Property="Margin" Value="0" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListView.ItemContainerStyle>
+    </ListView>
+    <Canvas x:Name="DropLayer" Grid.Row="1" Margin="0,10,0,0" IsHitTestVisible="False">
+      <Rectangle x:Name="DropLine" Height="2" RadiusX="1" RadiusY="1" Fill="{ThemeResource AlbumAccentBrush}" Visibility="Collapsed" />
+    </Canvas>
+  </Grid>
+</UserControl>

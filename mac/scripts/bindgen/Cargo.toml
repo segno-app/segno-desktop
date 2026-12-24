@@ -1,0 +1,12 @@
+# Writes the core's Swift binding (scripts/build-core). uniffi is a library, so its tool has to be built here. The
+# version is the one of segno-client-ffi.
+[package]
+name = "bindgen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+uniffi = { version = "=0.32.2", features = ["cli"] }
+
+[workspace]

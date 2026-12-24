@@ -1,0 +1,32 @@
+[package]
+name = "segno-client"
+description = "Everything about Segno and playback that is not a user interface"
+# Its own, for other projects that use the core. When it goes up: docs/architecture.md, section 8.
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+percent-encoding = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip", "json"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tokio = { version = "1.55", features = ["net"] }

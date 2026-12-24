@@ -1,0 +1,614 @@
+//! The running core against a push channel over a real socket.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use segno_client::{
+    api::{Album, Cover},
+    client::{Account, Client, Update, Updates},
+    clock::SystemClock,
+    device::{Device, DeviceKind},
+    http::Http,
+    library::{AlbumOrder, ReadError},
+    machine::link::Connection,
+    player::{Command, Player},
+    secret::Secret,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+    task::JoinSet,
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    },
+};
+
+const HELLO: &str = r#"{"id":41,"type":"hello","serverTime":"2026-12-22T04:00:00.000Z",
+    "data":{"serverId":"s","deviceId":"d","heartbeatMs":25000,"resumed":false}}"#;
+
+fn account() -> Account {
+    let folder = std::env::temp_dir().join("segno-tests");
+    Account { cache: folder.join("cache"), folder, server_id: "test".into(), user_id: "test".into() }
+}
+
+fn device() -> Device {
+    Device {
+        install_id: "install-1".into(),
+        name: "PC".into(),
+        platform: "linux".into(),
+        model: None,
+        app: "segno-linux".into(),
+        app_name: "Segno for Linux".into(),
+        app_version: "0.1.0".into(),
+        kind: DeviceKind::Desktop,
+        player: true,
+    }
+}
+
+type Socket = WebSocketStream<TcpStream>;
+
+fn live(id: u64, version: u64) -> String {
+    format!(
+        r#"{{"id":{id},"type":"live.updated","serverTime":"2026-12-22T04:00:00.100Z","data":{{"queue":
+        {{"id":"q_1","items":["so_1"],"currentIndex":0,"positionMs":0,"positionMsAt":1500,"state":"playing",
+        "version":{version},"now":{{"songId":"so_1","title":"So What","durationMs":562000}}}},"devices":[]}}}}"#
+    )
+}
+
+struct Segno {
+    listener: TcpListener,
+    /// Connections that have said nothing yet. The HTTP client opens some that it never uses.
+    silent: Mutex<JoinSet<Option<TcpStream>>>,
+}
+
+impl Segno {
+    async fn start() -> (Self, Client, Updates) {
+        Self::start_with(account()).await
+    }
+
+    async fn start_with(account: Account) -> (Self, Client, Updates) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Http::new(&listener.local_addr().unwrap().to_string(), &device()).unwrap();
+        let http = http.with_token(Secret::new("tok-1"));
+        let (client, updates) =
+            Client::start(http, account, Arc::new(SystemClock::default()), |_| None).unwrap();
+        (Self { listener, silent: Mutex::default() }, client, updates)
+    }
+
+    /// The next connection with a request.
+    async fn connection(&self) -> TcpStream {
+        let mut silent = self.silent.lock().await;
+        let speaks = async {
+            loop {
+                tokio::select! {
+                    accepted = self.listener.accept() => {
+                        let (socket, _) = accepted.unwrap();
+                        silent.spawn(async move { (socket.peek(&mut [0]).await.ok()? > 0).then_some(socket) });
+                    }
+                    Some(socket) = silent.join_next() => if let Some(socket) = socket.unwrap() { break socket },
+                }
+            }
+        };
+        within(speaks).await
+    }
+
+    /// The next push channel, and the address it asked for.
+    #[allow(clippy::result_large_err)]
+    async fn accept(&self) -> (Socket, String) {
+        let socket = loop {
+            let mut socket = self.connection().await;
+            let mut start = [0; 19];
+            while within(socket.peek(&mut start)).await.unwrap() < start.len() {}
+            if start == *b"GET /api/v1/events " || start == *b"GET /api/v1/events?" {
+                break socket;
+            }
+            // The core asks for more than these tests are about.
+            let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await;
+        };
+        let mut path = String::new();
+        let look = |request: &Request, response: Response| {
+            assert_eq!(request.headers()["authorization"], "Bearer tok-1");
+            assert!(request.headers()["segno-device"].to_str().unwrap().contains("install-1"));
+            path = request.uri().to_string();
+            Ok(response)
+        };
+        let socket = tokio_tungstenite::accept_hdr_async(socket, look).await.unwrap();
+        (socket, path)
+    }
+
+    /// The next upload of plays, which gets this answer.
+    async fn upload(&self, answer: &str) -> String {
+        loop {
+            let mut socket = self.connection().await;
+            let mut request = Vec::new();
+            // The body is JSON and ends with the plays.
+            while !request.ends_with(b"]}") && !request.starts_with(b"GET ") {
+                assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let is_upload = request.starts_with("POST /api/v1/plays ");
+            let answer = if is_upload { answer } else { "404 Not Found\r\ncontent-length: 0\r\n\r\n" };
+            socket.write_all(format!("HTTP/1.1 {answer}").as_bytes()).await.unwrap();
+            if is_upload {
+                return request;
+            }
+        }
+    }
+
+    /// Answers the next request for `path` and gives it.
+    async fn answer(&self, path: &str, status: &str, headers: &str, body: &str) -> String {
+        let (socket, request) = self.asked(path).await;
+        reply(socket, status, headers, body).await;
+        request
+    }
+
+    /// The next request for `path`, which waits for its answer. Others get none that says anything.
+    async fn asked(&self, path: &str) -> (TcpStream, String) {
+        loop {
+            let mut socket = self.connection().await;
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            if request.starts_with(&format!("GET /api/v1/{path} "))
+                || request.starts_with(&format!("DELETE /api/v1/{path} "))
+            {
+                return (socket, request);
+            }
+            reply(socket, "503 No", "", "").await;
+        }
+    }
+
+    /// The next rating, which waits for its answer.
+    async fn rating(&self) -> (TcpStream, String) {
+        loop {
+            let mut socket = self.connection().await;
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") && !request.starts_with(b"GET ") {
+                assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            }
+            if request.starts_with(b"PUT /api/v1/albums/al_1/rating ") {
+                return (socket, String::from_utf8(request).unwrap());
+            }
+            reply(socket, "503 No", "", "").await;
+        }
+    }
+
+    async fn online(&self, updates: &mut Updates) -> Socket {
+        let (mut socket, path) = self.accept().await;
+        assert_eq!(path, "/api/v1/events");
+        socket.send(Message::text(HELLO)).await.unwrap();
+        socket.send(Message::text(live(42, 7))).await.unwrap();
+        assert!(matches!(next(updates).await, Update::Connection(Connection::Online)));
+        assert_eq!(version(next(updates).await), 7);
+        socket
+    }
+}
+
+async fn reply(mut socket: TcpStream, status: &str, headers: &str, body: &str) {
+    // A connection that is used again would bring no request here.
+    let close = format!("connection: close\r\ncontent-length: {}\r\n", body.len());
+    let answer = format!("HTTP/1.1 {status}\r\n{headers}{close}\r\n{body}");
+    socket.write_all(answer.as_bytes()).await.unwrap();
+}
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), future).await.expect("nothing happened for 5 s")
+}
+
+async fn next(updates: &mut Updates) -> Update {
+    loop {
+        match within(updates.next()).await.unwrap() {
+            Update::Volume { .. } => {}
+            update => return update,
+        }
+    }
+}
+
+fn version(update: Update) -> u64 {
+    match update {
+        Update::Live { view, place, .. } => {
+            assert_eq!(place.unwrap().position_ms, 1500);
+            view.queue.as_ref().unwrap().version
+        }
+        other => panic!("not a live view: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn follows_the_live_view_and_answers_pings() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    socket.send(Message::text("no event at all")).await.unwrap();
+    socket.send(Message::text(r#"{"id":43,"type":"live.updated","data":{"queue":7}}"#)).await.unwrap();
+    socket.send(Message::text(live(44, 8))).await.unwrap();
+    assert_eq!(version(next(&mut updates).await), 8);
+
+    socket.send(Message::Ping("beat".into())).await.unwrap();
+    assert_eq!(within(socket.next()).await.unwrap().unwrap(), Message::Pong("beat".into()));
+}
+
+/// REQ-DSK-06: a frame shows by Segno's clock that this computer stood still. It counts only on the new connection.
+#[tokio::test]
+async fn a_frame_after_a_standstill_is_not_carried_out() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    socket.send(Message::text(live(43, 8).replace("04:00:00", "04:01:00"))).await.unwrap();
+    let (mut socket, path) = segno.accept().await;
+    assert_eq!(path, "/api/v1/events?since=42");
+    socket.send(Message::text(HELLO.replace("04:00:00", "04:01:00"))).await.unwrap();
+    socket.send(Message::text(live(43, 9).replace("04:00:00", "04:01:00"))).await.unwrap();
+    loop {
+        if let update @ Update::Live { .. } = next(&mut updates).await {
+            break assert_eq!(version(update), 9);
+        }
+    }
+}
+
+/// Whatever counts from the volume needs the one there is now.
+#[tokio::test]
+async fn a_changed_volume_is_told() {
+    let (_segno, client, mut updates) = Segno::start().await;
+    client.volume(0.25, true);
+    let told = |update| matches!(update, Update::Volume { level: 0.25, muted: true });
+    while !told(within(updates.next()).await.unwrap()) {}
+}
+
+/// REQ-PLY-12: neither a new play nor a new connection is needed.
+#[tokio::test]
+async fn an_upload_that_failed_is_tried_again() {
+    let folder = std::env::temp_dir().join(format!("segno-tests-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = jiff::Timestamp::now();
+    let play = format!(
+        r#"[{{"playId":"p1","songId":"so_1","clientPlayedAt":"{now}","startedAt":"{now}","playedMs":1,"queueId":"q"}}]"#
+    );
+    let file = folder.join("plays-test-test.json");
+    std::fs::write(&file, play).unwrap();
+    let account = Account { cache: folder.join("cache"), folder: folder.clone(), ..account() };
+    let (segno, _client, mut updates) = Segno::start_with(account).await;
+    let _socket = segno.online(&mut updates).await;
+
+    let first = segno.upload("503 Service Unavailable\r\ncontent-length: 0\r\n\r\n").await;
+    assert!(first.contains(r#""playId":"p1""#), "{first}");
+    let second =
+        segno.upload("200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}").await;
+    assert!(second.contains(r#""playId":"p1""#), "{second}");
+    let sent = async {
+        while std::fs::read(&file).unwrap() != b"[]" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    within(sent).await;
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// REQ-BRW-11: Segno is asked for its sizes only until it has answered once.
+#[tokio::test]
+async fn covers_on_this_computer_need_no_answer() {
+    let folder = std::env::temp_dir().join(format!("segno-tests-covers-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("covers")).unwrap();
+    let file = folder.join("covers/cv_1-192-7");
+    std::fs::write(&file, "picture").unwrap();
+    let account = Account { cache: folder.clone(), folder: folder.clone(), ..account() };
+    let cover = Cover { id: "cv_1".into(), generated: false };
+
+    let (segno, client, _updates) = Segno::start_with(account.clone()).await;
+    assert_eq!(client.library().cover_size(100), 100, "not known yet");
+    let reading = client.library().cover(&cover, 100);
+    let server = r#"{"id":"s","covers":{"sizes":[192,472],"version":"7"}}"#;
+    let serve = async {
+        loop {
+            let (mut socket, _) = segno.listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+            }
+            if request.starts_with(b"GET /api/v1/server ") {
+                let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{server}", server.len());
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+        }
+    };
+    let shown = async {
+        tokio::select! { shown = reading => shown, () = serve => unreachable!() }
+    };
+    assert_eq!(within(shown).await.unwrap(), file);
+    assert_eq!([100, 193, 900].map(|pixels| client.library().cover_size(pixels)), [192, 472, 472]);
+    drop(client);
+
+    // This Segno never answers.
+    let (_segno, client, _updates) = Segno::start_with(account).await;
+    assert_eq!(within(client.library().cover(&cover, 100)).await.unwrap(), file);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// REQ-BRW-10: a page can show the beginning of a list at once. When the list changed before the rest was there, nothing
+/// is missing or there twice.
+#[tokio::test]
+async fn a_list_that_changes_while_it_is_read() {
+    let (segno, client, _updates) = Segno::start().await;
+    let page = |generation: &str, ids: std::ops::Range<usize>, total: usize| {
+        let items: Vec<_> = ids.map(|id| format!(r#"{{"id":"ar_{id}"}}"#)).collect();
+        format!(r#"{{"items":[{}],"total":{total},"generation":"{generation}"}}"#, items.join(","))
+    };
+    let [first, rest] =
+        ["limit=120&offset=0", "limit=500&offset=120"].map(|part| format!("artists?sort=name&{part}"));
+    let etag = "etag: \"1\"\r\n";
+
+    let start = client.library().artists_start();
+    segno.answer(&first, "200 OK", etag, &page("g_1", 0..120, 122)).await;
+    let start = within(start).await.unwrap();
+    assert_eq!((start.items.len(), start.total), (120, Some(122)));
+
+    let whole = client.library().artists();
+    let asked = segno.answer(&first, "304 Not Modified", etag, "").await;
+    assert!(asked.contains("if-none-match: \"1\""));
+    // One is new at the top.
+    segno.answer(&rest, "200 OK", "", &page("g_2", 119..122, 123)).await;
+    segno.answer(&first, "200 OK", "", &page("g_2", 0..120, 123)).await;
+    // A scan goes on: it changed again, and still there is a list after the second time.
+    segno.answer(&rest, "200 OK", "", &page("g_3", 120..123, 123)).await;
+    let ids: Vec<_> = within(whole).await.unwrap().iter().map(|artist| artist.id.clone()).collect();
+    assert_eq!(ids, (0..123).map(|id| format!("ar_{id}")).collect::<Vec<_>>());
+}
+
+/// REQ-BRW-12: only the version that the user has seen is deleted.
+#[tokio::test]
+async fn a_playlist_is_deleted_as_it_was_seen() {
+    let (segno, client, _updates) = Segno::start().await;
+    let problem = |code: &str| format!(r#"{{"code":"{code}"}}"#);
+    for (status, body, expected) in [
+        ("204 No Content", String::new(), Ok::<_, ReadError>(true)),
+        ("409 Conflict", problem("version_conflict"), Ok(false)),
+        ("404 Not Found", problem("not_found"), Ok(true)),
+        ("403 Forbidden", problem("forbidden"), Err(ReadError::Failed)),
+    ] {
+        let deleting = client.library().delete_playlist("pl_1", 7);
+        let request = segno.answer("playlists/pl_1", status, "", &body).await;
+        assert!(request.starts_with("DELETE ") && request.contains("if-match: \"7\""), "{request}");
+        assert_eq!(within(deleting).await, expected);
+    }
+}
+
+/// Segno answers 304 when only resume points moved (§2.7). Without the events, a cover's play button would go on at the
+/// old place.
+#[tokio::test]
+async fn lists_of_albums_follow_the_resume_points() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let point = |index: usize, minute: usize| {
+        format!(
+            r#"{{"kind":"album","targetId":"al_1","songId":"so_{index}","index":{index},"positionMs":7000,
+            "updatedAt":"2026-12-22T04:{minute:02}:00Z","updatedBy":null}}"#
+        )
+    };
+    let event = |id: u64, kind: &str, data: &str| {
+        Message::text(format!(
+            r#"{{"id":{id},"type":"{kind}","serverTime":"2026-12-22T04:00:01Z","data":{data}}}"#
+        ))
+    };
+    let list =
+        |point: &str| format!(r#"{{"items":[{{"id":"al_1","resume":{point}}},{{"id":"al_2"}}],"total":2}}"#);
+    let fields = "fields=id,name,letter,artistName,credit,artists,isCompilation,year,releaseDate,originalReleaseDate,\
+        songCount,durationMs,cover,accent,createdAt,lastStartedAt,userRating,progress,resume";
+    let whole = format!("albums?sort=name&{fields}&limit=120&offset=0");
+    let shelf = format!("albums?sort=added&{fields}&limit=9");
+    let etag = "etag: W/\"1\"\r\n";
+    let places = |albums: Vec<Arc<Album>>| -> Vec<Option<usize>> {
+        albums.iter().map(|album| album.resume.as_ref().map(|point| point.index)).collect()
+    };
+    let again = |update| assert!(matches!(update, Update::ReadPageAgain), "{update:?}");
+
+    for (path, is_shelf) in [(&whole, false), (&shelf, true)] {
+        let read = async |status, body: &str| {
+            let library = client.library();
+            let reading = if is_shelf {
+                library.first_albums(AlbumOrder::Added, 9)
+            } else {
+                library.albums(AlbumOrder::Title)
+            };
+            let request = segno.answer(path, status, etag, body).await;
+            (places(within(reading).await.unwrap()), request.contains("if-none-match"))
+        };
+        let unchanged = "304 Not Modified";
+        assert_eq!(read("200 OK", &list(&point(1, 10))).await, (vec![Some(1), None], false));
+        socket.send(event(43, "resume.updated", &point(4, 20))).await.unwrap();
+        again(next(&mut updates).await);
+        assert_eq!(read(unchanged, "").await, (vec![Some(4), None], true));
+        // This answer is newer than the last event.
+        assert_eq!(read("200 OK", &list(&point(5, 30))).await.0, [Some(5), None]);
+        socket.send(event(44, "resume.deleted", r#"{"kind":"album","targetId":"al_1"}"#)).await.unwrap();
+        again(next(&mut updates).await);
+        assert_eq!(read(unchanged, "").await.0, [None, None]);
+        // Events were missed, so Segno has to send the whole list.
+        socket.send(event(45, "resync", r#"{"reason":"gap"}"#)).await.unwrap();
+        again(next(&mut updates).await);
+        assert_eq!(read("200 OK", &list(&point(6, 5))).await, (vec![Some(6), None], false));
+    }
+
+    // This answer was on its way when events were missed. Its points can be old, so it is not kept.
+    let reading = client.library().first_albums(AlbumOrder::Added, 9);
+    let (waiting, _) = segno.asked(&shelf).await;
+    socket.send(event(46, "resync", r#"{"reason":"gap"}"#)).await.unwrap();
+    again(next(&mut updates).await);
+    reply(waiting, "200 OK", etag, &list(&point(6, 5))).await;
+    within(reading).await.unwrap();
+    let _reading = client.library().first_albums(AlbumOrder::Added, 9);
+    assert!(!segno.asked(&shelf).await.1.contains("if-none-match"));
+}
+
+/// Only the songs that came to the queue are read, and with an older Segno the queue.
+#[tokio::test]
+async fn new_songs_in_the_queue_are_read_by_their_ids() {
+    for is_old in [false, true] {
+        let (segno, _client, mut updates) = Segno::start().await;
+        let mut socket = segno.online(&mut updates).await;
+        let song =
+            |id: &str| format!(r#"{{"id":"{id}","title":"{id}","artistName":"Miles","durationMs":1000}}"#);
+        let queue = |ids: &[&str]| {
+            let songs: Vec<_> = ids.iter().map(|id| format!(r#""{id}":{}"#, song(id))).collect();
+            format!(
+                r#"{{"id":"q_1","items":["{}"],"currentIndex":0,"positionMs":0,"positionMsAt":0,"state":"paused",
+                "version":9,"songs":{{{}}}}}"#,
+                ids.join(r#"",""#),
+                songs.join(",")
+            )
+        };
+        let shown = async |updates: &mut Updates| loop {
+            if let Update::Songs { songs, .. } = next(updates).await {
+                break songs.len();
+            }
+        };
+        segno.answer("queues/q_1?include=songs", "200 OK", "", &queue(&["so_1"])).await;
+        assert_eq!(shown(&mut updates).await, 1);
+        let two = live(43, 8).replace(r#"["so_1"]"#, r#"["so_1","so_2"]"#);
+        socket.send(Message::text(two)).await.unwrap();
+        let by_ids = "songs?ids=so_2";
+        if is_old {
+            segno.answer(by_ids, "404 Not Found", "", r#"{"status":404,"code":"not_found"}"#).await;
+            segno.answer("queues/q_1?include=songs", "200 OK", "", &queue(&["so_1", "so_2"])).await;
+        } else {
+            let one = format!(r#"{{"items":[{}]}}"#, song("so_2"));
+            segno.answer(by_ids, "200 OK", "", &one).await;
+        }
+        assert_eq!(shown(&mut updates).await, 2);
+    }
+}
+
+/// REQ-QUE-05: a menu needs no answer.
+#[tokio::test]
+async fn the_list_of_queues_is_kept_current() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let list = |ids: &[&str]| {
+        let queue = |id: &&str| format!(r#"{{"id":"{id}","name":"{id}","itemCount":2}}"#);
+        let items: Vec<_> = ids.iter().map(queue).collect();
+        format!(r#"{{"items":[{},{{"id":"empty"}}]}}"#, items.join(","))
+    };
+    let shown = async |updates: &mut Updates| loop {
+        if let Update::Queues(queues) = next(updates).await {
+            break queues.iter().map(|queue| queue.id.clone()).collect::<Vec<_>>();
+        }
+    };
+    let event = |id: u32, kind: &str| Message::text(format!(r#"{{"id":{id},"type":"{kind}","data":{{}}}}"#));
+    let path = "queues?fields=runs&limit=50";
+    let request = segno.answer(path, "200 OK", "etag: one\r\n", &list(&["a"])).await;
+    assert!(!request.contains("if-none-match"), "{request}");
+    assert_eq!(shown(&mut updates).await, ["a"], "an empty queue is not listed");
+    socket.send(event(43, "queue.updated")).await.unwrap();
+    let request = segno.answer(path, "304 Not Modified", "", "").await;
+    assert!(request.contains("if-none-match: one\r\n"), "{request}");
+    socket.send(event(44, "queue.created")).await.unwrap();
+    socket.send(event(45, "queue.updated")).await.unwrap();
+    let request = segno.answer(path, "200 OK", "etag: two\r\n", &list(&["b", "a"])).await;
+    assert!(request.contains("if-none-match: one\r\n"), "{request}");
+    assert_eq!(shown(&mut updates).await, ["b", "a"]);
+}
+
+/// REQ-SES-06: it comes back by itself and asks for what it missed.
+#[tokio::test]
+async fn comes_back_after_a_break() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    drop(segno.online(&mut updates).await);
+    let (mut socket, path) = segno.accept().await;
+    assert_eq!(path, "/api/v1/events?since=42");
+    socket.send(Message::text(HELLO)).await.unwrap();
+    socket.send(Message::text(live(50, 3))).await.unwrap();
+    assert!(matches!(next(&mut updates).await, Update::ReadPageAgain));
+    assert_eq!(version(next(&mut updates).await), 3, "a restored Segno is followed too");
+}
+
+#[tokio::test]
+async fn quitting_tells_segno() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let quit = tokio::task::spawn_blocking(move || client.quit(Duration::from_secs(2)));
+    let Message::Close(Some(frame)) = within(socket.next()).await.unwrap().unwrap() else {
+        panic!("no close")
+    };
+    assert_eq!(u16::from(frame.code), 4000);
+    assert!(quit.await.unwrap());
+    assert!(within(updates.next()).await.is_none());
+}
+
+/// A rating pressed just before the end still reaches Segno: signing out ends the token right afterwards (REQ-QUE-09).
+#[tokio::test]
+async fn quitting_waits_for_a_rating() {
+    for answers in [true, false] {
+        let (segno, client, mut updates) = Segno::start().await;
+        let _socket = segno.online(&mut updates).await;
+        client.rate("al_1", 4, 0);
+        client.rate("al_1", 5, 4);
+        let asked = std::time::Instant::now();
+        let quit = tokio::task::spawn_blocking(move || client.quit(Duration::from_secs(2)));
+        let (socket, request) = segno.rating().await;
+        assert!(request.ends_with(r#"{"rating":4}"#), "{request}");
+        if answers {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!quit.is_finished());
+            reply(socket, "200 OK", "", r#"{"rating":4}"#).await;
+            let (socket, request) = segno.rating().await;
+            assert!(request.ends_with(r#"{"rating":5}"#), "the last press counts: {request}");
+            reply(socket, "200 OK", "", r#"{"rating":5}"#).await;
+        }
+        assert!(quit.await.unwrap());
+        assert!(asked.elapsed() < Duration::from_millis(1_900), "it does not hold up the end for long");
+    }
+}
+
+/// Without a player Segno must not send music here. And a core nobody holds any more ends by itself.
+#[tokio::test]
+async fn a_dropped_core_ends_and_one_without_a_player_says_so() {
+    struct Gone(Option<std::sync::mpsc::Sender<()>>);
+    impl Player for Gone {
+        fn send(&self, _: Command) {}
+    }
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(());
+        }
+    }
+    for has_player in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Http::new(&listener.local_addr().unwrap().to_string(), &device()).unwrap();
+        let (sender, gone) = std::sync::mpsc::channel();
+        let player = move |_| has_player.then(|| Box::new(Gone(Some(sender))) as Box<dyn Player>);
+        let (client, mut updates) =
+            Client::start(http, account(), Arc::new(SystemClock::default()), player).unwrap();
+        let (mut socket, _) = within(listener.accept()).await.unwrap();
+        let mut request = vec![0; 4096];
+        let read = within(socket.read(&mut request)).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..read]).into_owned();
+        assert!(request.contains(if has_player { "player=1" } else { "player=0" }), "{request}");
+        drop((socket, listener, client));
+        within(async { while updates.next().await.is_some() {} }).await;
+        assert_eq!(gone.try_recv().is_ok(), has_player, "the player goes before the core has ended");
+    }
+}
+
+#[tokio::test]
+async fn signed_out_by_segno() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let frame = CloseFrame { code: CloseCode::Policy, reason: "signed out".into() };
+    socket.close(Some(frame)).await.unwrap();
+    assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
+}
+
+#[tokio::test]
+async fn a_refused_token_means_signed_out() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let (mut socket, _) = within(segno.listener.accept()).await.unwrap();
+    let _ = socket.read(&mut [0; 4096]).await.unwrap();
+    socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+    assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
+}

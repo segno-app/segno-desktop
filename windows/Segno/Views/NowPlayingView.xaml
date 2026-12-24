@@ -1,0 +1,208 @@
+<UserControl x:Class="Segno.WinUI.Views.NowPlayingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:vm="using:Segno.WinUI.ViewModels"
+             xmlns:local="using:Segno.WinUI.Views"
+             RequestedTheme="Dark">
+  <UserControl.Resources>
+    <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="SubtleFillColorTransparentBrush" />
+    <DataTemplate x:Key="Song" x:DataType="vm:QueueSongRow">
+      <Grid MinHeight="{x:Bind local:NowPlayingView.SongHeight}" Padding="12,0" ColumnSpacing="0" CornerRadius="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="{x:Bind local:NowPlayingView.NumberWidth}" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock FontSize="13" Foreground="{ThemeResource InkFaintBrush}" VerticalAlignment="Center" Text="{x:Bind Number}"
+                   Visibility="{x:Bind ShowsNumber, Mode=OneWay}" />
+        <FontIcon FontSize="13" HorizontalAlignment="Left" Glyph="{x:Bind CurrentGlyph, Mode=OneWay}"
+                  Foreground="{x:Bind c:MarkedName.Fill(CurrentIsLocal), Mode=OneWay}" Visibility="{x:Bind IsCurrent, Mode=OneWay}" />
+        <TextBlock Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                   FontWeight="{x:Bind local:NowPlayingView.SongWeight(IsCurrent), Mode=OneWay}"
+                   Foreground="{x:Bind local:NowPlayingView.SongInk(IsCurrent), Mode=OneWay}">
+          <Run Text="{x:Bind Title}" /><Run Foreground="{ThemeResource InkSecondaryBrush}" FontSize="12" Text="{x:Bind local:QueuePane.Credit(BlockArtist)}" />
+        </TextBlock>
+        <TextBlock Grid.Column="2" FontSize="13" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Center" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="LooseSong" x:DataType="vm:QueueSongRow">
+      <Grid MinHeight="44" Padding="12,4" ColumnSpacing="10" CornerRadius="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="32" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <c:CoverImage Width="32" Height="32" CoverId="{x:Bind CoverId}" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <FontIcon Margin="0,0,4,0" FontSize="12" Glyph="{x:Bind CurrentGlyph, Mode=OneWay}" Foreground="{x:Bind c:MarkedName.Fill(CurrentIsLocal), Mode=OneWay}"
+                      Visibility="{x:Bind IsCurrent, Mode=OneWay}" />
+            <TextBlock Grid.Column="1" TextTrimming="CharacterEllipsis" Text="{x:Bind Title}" FontWeight="{x:Bind local:NowPlayingView.SongWeight(IsCurrent), Mode=OneWay}"
+                       Foreground="{x:Bind local:NowPlayingView.SongInk(IsCurrent), Mode=OneWay}" />
+          </Grid>
+          <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" TextTrimming="CharacterEllipsis" Text="{x:Bind LooseDetail}" />
+        </StackPanel>
+        <TextBlock Grid.Column="2" FontSize="13" Foreground="{ThemeResource InkQuietBrush}" VerticalAlignment="Center" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="DiscHeader" x:DataType="vm:QueueDiscHeader">
+      <Grid MinHeight="28" Padding="12,0">
+        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" Text="{x:Bind Title}" />
+        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Text="{x:Bind Length}" />
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="AlbumHeader" x:DataType="vm:QueueAlbumHeader">
+      <Grid MinHeight="52" Margin="0,8,0,0" Padding="12,4" ColumnSpacing="10">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="40" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <c:CoverImage Width="40" Height="40" CoverId="{x:Bind CoverId}" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album}" />
+          <c:AlbumLine Foreground="{ThemeResource InkSecondaryBrush}" Facts="{x:Bind Facts}" />
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
+    <local:QueueRowSelector x:Key="Rows" AlbumHeader="{StaticResource AlbumHeader}" DiscHeader="{StaticResource DiscHeader}"
+                            Song="{StaticResource Song}" LooseSong="{StaticResource LooseSong}" />
+    <Style x:Key="NpQuiet" TargetType="Button" BasedOn="{StaticResource BarButton}">
+      <Setter Property="Width" Value="36" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="Foreground" Value="{ThemeResource InkQuietBrush}" />
+    </Style>
+    <Style x:Key="NpStep" TargetType="Button" BasedOn="{StaticResource BarButton}">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+  </UserControl.Resources>
+
+  <!-- Now Playing (NowPlayingLayout): the geometry follows the page (the
+       window under the title bar) only, never the song. Left the player: the cover, then a block of 184 the same for
+       every song (title, credit, and at its foot the seek bar, the times and the transport). Right the playing run (the
+       album, playlist or Up next) in one fixed frame level with the cover's top and the transport's foot, 320 to 440
+       wide, 64 from the player. The two are centred together. Too narrow for both: the player alone, centred. The sizes
+       are set in NowPlayingView.ApplyLayout. No player bar: DJ, Queues and Play on sit in the title bar. -->
+  <!-- On the window's backdrop, the same as every page, without a wash of its own. -->
+  <Grid x:Name="Backdrop" Background="Transparent">
+    <Grid x:Name="Page" Margin="0,48,0,0">
+      <Grid x:Name="Upper" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="64">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <!-- The player: the cover, then the block under it -->
+        <Grid x:Name="Left" VerticalAlignment="Top" Width="328">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+          <Border x:Name="CoverFrame" Width="328" Height="328" CornerRadius="8" Tapped="OnCoverTapped"
+                  ToolTipService.ToolTip="Close Now Playing (Esc)">
+            <c:CoverImage x:Name="Cover" Largest="600" Crossfades="True" CoverId="{x:Bind Playback.CoverId, Mode=OneWay}" />
+          </Border>
+          <!-- 16 · title 31 · 4 · credit 21 · 19 · rail 4 · 5 · times 14 · 14 · transport 56 = 184, with larger
+               text more (PlaceLines). Text that is too wide is cut, never moved. -->
+          <Canvas x:Name="Block" Grid.Row="1">
+            <TextBlock x:Name="SongTitle" Canvas.Top="16" FontSize="26" FontWeight="Bold"
+                       LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                       Text="{x:Bind Playback.Title, Mode=OneWay}" c:TrimmedText.Tip="{x:Bind Playback.Title, Mode=OneWay}" />
+            <HyperlinkButton x:Name="Credit" Canvas.Left="-6" Padding="6,0" VerticalContentAlignment="Center" FontSize="17" FontWeight="SemiBold"
+                             Foreground="{ThemeResource AlbumTextBrush}" Command="{x:Bind Model.OpenArtist}">
+              <TextBlock TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Text="{x:Bind Playback.Artist, Mode=OneWay}" />
+            </HyperlinkButton>
+            <c:FillBar x:Name="SeekBar" Height="24" AutomationProperties.Name="Seek" Fill="{ThemeResource AlbumAccentBrush}"
+                       Maximum="{x:Bind Playback.Duration, Mode=OneWay}" Value="{x:Bind Playback.Position, Mode=OneWay}" IsEnabled="{x:Bind Playback.CanSeek, Mode=OneWay}"
+                       Visibility="{x:Bind Playback.ShowsTime, Mode=OneWay}" />
+            <!-- Taking over, no audio output, playback failed: in the seek bar's place, as in the player bar. -->
+            <TextBlock x:Name="State" FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" TextAlignment="Center"
+                       TextTrimming="CharacterEllipsis" Text="{x:Bind Playback.TimeReplacement, Mode=OneWay}"
+                       Visibility="{x:Bind Playback.ShowsTimeReplacement, Mode=OneWay}" />
+            <Grid x:Name="Times" Visibility="{x:Bind Playback.ShowsTime, Mode=OneWay}">
+              <TextBlock FontSize="12" LineHeight="14" Foreground="{ThemeResource InkSecondaryBrush}" Text="{x:Bind Playback.Elapsed, Mode=OneWay}" />
+              <TextBlock FontSize="12" LineHeight="14" Foreground="{ThemeResource InkFaintBrush}" HorizontalAlignment="Right" Text="{x:Bind Playback.Length, Mode=OneWay}" />
+            </Grid>
+            <!-- The transport, 56 high: play centred on the cover, Previous and Next at ±s, the outer slots (Shuffle and
+                 Repeat, or Dislike and Skip album while a DJ plays) at ±2s, s = min(88, (cover − 36) / 4). -->
+            <Canvas x:Name="Transport" Height="56">
+              <Button x:Name="DislikeButton" Style="{StaticResource NpQuiet}" Content="&#xE8E0;" Command="{x:Bind Playback.Dislike}" AutomationProperties.Name="Dislike"
+                      ToolTipService.ToolTip="{x:Bind Playback.DislikeTip, Mode=OneWay}" Visibility="{x:Bind Playback.IsStation, Mode=OneWay}" />
+              <c:ModeButton x:Name="ShuffleButton" Content="&#xE8B1;" IsChecked="{x:Bind Model.IsShuffled, Mode=OneWay}"
+                      Command="{x:Bind Model.ToggleShuffle}" ToolTipService.ToolTip="Shuffle" AutomationProperties.Name="Shuffle"
+                      Visibility="{x:Bind local:NowPlayingView.Not(Playback.IsStation), Mode=OneWay}" />
+              <Button x:Name="PreviousButton" Style="{StaticResource NpStep}" Content="&#xE892;" Command="{x:Bind Playback.Previous}"
+                      ToolTipService.ToolTip="Previous (Ctrl+Left)" AutomationProperties.Name="Previous" />
+              <Button x:Name="PlayPauseButton" Style="{StaticResource PlayButton}" Width="56" Height="56" CornerRadius="28" FontSize="20"
+                      Content="{x:Bind Playback.PlayGlyph, Mode=OneWay}" Command="{x:Bind Playback.TogglePlay}"
+                      ToolTipService.ToolTip="{x:Bind Playback.PlayTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind Playback.PlayTip, Mode=OneWay}" />
+              <Button x:Name="NextButton" Style="{StaticResource NpStep}" Content="&#xE893;" Command="{x:Bind Playback.Next}"
+                      ToolTipService.ToolTip="Next (Ctrl+Right)" AutomationProperties.Name="Next" />
+              <Button x:Name="SkipAlbumButton" Style="{StaticResource NpQuiet}" Content="&#xEB9D;" Command="{x:Bind Playback.SkipAlbum}" AutomationProperties.Name="Skip album"
+                      ToolTipService.ToolTip="Skip album (Ctrl+Alt+Right)" Visibility="{x:Bind Playback.IsStation, Mode=OneWay}" />
+              <c:ModeButton x:Name="RepeatButton" Content="{x:Bind Model.RepeatGlyph, Mode=OneWay}"
+                      IsChecked="{x:Bind Model.IsRepeating, Mode=OneWay}" Visibility="{x:Bind local:NowPlayingView.Not(Playback.IsStation), Mode=OneWay}"
+                      Command="{x:Bind Model.CycleRepeat}" ToolTipService.ToolTip="{x:Bind Model.RepeatTip, Mode=OneWay}"
+                      AutomationProperties.Name="{x:Bind Model.RepeatTip, Mode=OneWay}" />
+            </Canvas>
+          </Canvas>
+        </Grid>
+
+        <!-- The playing run: the heading's top on the cover's top, the rows down to the transport's foot -->
+        <Grid x:Name="Run" Grid.Column="1" VerticalAlignment="Top" Width="440" Height="512">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <Grid Grid.Row="1">
+            <!-- A white heading that opens a page: it stays a white heading and only
+                 underlines on hover (HeadingLink: no plate, no colour change); accent-text links stay HyperlinkButtons. -->
+            <Button x:Name="AlbumTitle" Style="{StaticResource HeadingLink}" HorizontalAlignment="Left"
+                    Command="{x:Bind Model.OpenAlbum}" Visibility="{x:Bind Model.IsAlbumRun, Mode=OneWay}"
+                    AutomationProperties.Name="{x:Bind Model.RunTitle, Mode=OneWay}"
+                    PointerEntered="OnAlbumTitleEnter" PointerExited="OnAlbumTitleLeave" PointerCanceled="OnAlbumTitleLeave">
+              <TextBlock FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                         c:TrimmedText.Tip="{x:Bind Model.RunTitle, Mode=OneWay}">
+                <Run x:Name="AlbumTitleRun" Text="{x:Bind Model.RunTitle, Mode=OneWay}" />
+              </TextBlock>
+            </Button>
+            <TextBlock FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                       Text="{x:Bind Model.RunHeading, Mode=OneWay}" c:TrimmedText.Tip="{x:Bind Model.RunHeading, Mode=OneWay}"
+                       Visibility="{x:Bind local:NowPlayingView.Not(Model.IsAlbumRun), Mode=OneWay}" />
+          </Grid>
+          <Grid Grid.Row="2" Margin="0,5,0,12" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       Text="{x:Bind Model.RunFacts, Mode=OneWay}" />
+            <RatingControl x:Name="Stars" Grid.Column="1" IsClearEnabled="True" VerticalAlignment="Center"
+                           AutomationProperties.Name="Album rating" Visibility="{x:Bind Model.IsAlbumRun, Mode=OneWay}" />
+          </Grid>
+          <Rectangle Grid.Row="3" Height="1" VerticalAlignment="Top" Fill="{ThemeResource LineBrush}" />
+          <ListView x:Name="RowList" Grid.Row="3" Margin="0,8,0,0" ItemsSource="{x:Bind Model.Rows}" ItemTemplateSelector="{StaticResource Rows}"
+                    SelectionMode="Extended" Padding="0" AutomationProperties.Name="{x:Bind Model.RunHeading, Mode=OneWay}">
+            <ListView.ItemContainerStyle>
+              <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+              </Style>
+            </ListView.ItemContainerStyle>
+          </ListView>
+        </Grid>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

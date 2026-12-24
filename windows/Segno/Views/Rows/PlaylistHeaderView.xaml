@@ -1,0 +1,28 @@
+<UserControl x:Class="Segno.WinUI.Views.Rows.PlaylistHeaderView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls">
+  <!-- "Playlist", the name, its line, Play ▾, Shuffle and "…". -->
+  <StackPanel Margin="0,0,0,20">
+    <TextBlock Style="{StaticResource Caption}" Text="Playlist" />
+    <TextBlock Margin="0,2,0,0" Style="{StaticResource DetailTitle}" TextWrapping="Wrap" MaxLines="3" Text="{x:Bind Page.PlaylistName, Mode=OneWay}" />
+    <TextBlock Margin="0,2,0,0" Style="{StaticResource Secondary}" Text="{x:Bind Page.HeaderLine, Mode=OneWay}" />
+    <c:PlayRow Margin="0,16,0,0">
+      <c:SplitPlayButton Glyph="&#xF5B0;" Label="Play" Command="{x:Bind Page.PlayPrimary}" IsEnabled="{x:Bind Page.HasSongs, Mode=OneWay}">
+        <c:SplitPlayButton.Menu>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+            <MenuFlyoutItem Text="Play next" Command="{x:Bind Page.PlayNext}">
+              <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Text="Add to queue" Command="{x:Bind Page.AddToQueue}">
+              <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+          </MenuFlyout>
+        </c:SplitPlayButton.Menu>
+      </c:SplitPlayButton>
+      <c:ShuffleButton Command="{x:Bind Page.Shuffle}" IsEnabled="{x:Bind Page.HasSongs, Mode=OneWay}" />
+      <Button Style="{StaticResource BarButton}" Width="32" MinHeight="32" Height="NaN" Content="&#xE712;" Click="OnMore" ToolTipService.ToolTip="More options"
+              AutomationProperties.Name="More options" Visibility="{x:Bind Page.IsOwn, Mode=OneWay}" />
+    </c:PlayRow>
+  </StackPanel>
+</UserControl>

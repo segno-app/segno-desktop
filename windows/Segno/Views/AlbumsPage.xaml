@@ -1,0 +1,24 @@
+<UserControl x:Class="Segno.WinUI.Views.AlbumsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:r="using:Segno.WinUI.Views.Rows">
+  <UserControl.Resources>
+    <r:RowSelector x:Key="Rows" />
+  </UserControl.Resources>
+  <ScrollViewer x:Name="Scroller">
+    <StackPanel Padding="24,10,24,24">
+      <!-- The sorts Segno offers, as tabs with the accent bar under the chosen one, and how many albums there are. -->
+      <Grid SizeChanged="OnHeadChanged" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+        <SelectorBar x:Name="SortBar" HorizontalAlignment="Left" Padding="0" SelectionChanged="OnSortChanged" SizeChanged="OnHeadChanged" />
+        <TextBlock x:Name="Count" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False" SizeChanged="OnHeadChanged"
+                   Style="{StaticResource Secondary}" Text="{x:Bind Page.CountText, Mode=OneWay}" />
+      </Grid>
+      <c:LoadError Margin="0,14,0,0" Title="Couldn't load albums"
+                   Message="{x:Bind Page.Failure, Mode=OneWay}" IsOpen="{x:Bind Page.HasFailure, Mode=OneWay}" Retry="{x:Bind Page.ReloadCommand}" />
+      <TextBlock Margin="0,24,0,0" Style="{StaticResource Secondary}" Text="No albums yet."
+                 Visibility="{x:Bind Page.IsEmptyShown, Mode=OneWay}" />
+      <ItemsRepeater Margin="0,10,0,0" ItemsSource="{x:Bind Page.Rows}" ItemTemplate="{StaticResource Rows}" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

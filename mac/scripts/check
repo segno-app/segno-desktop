@@ -1,0 +1,44 @@
+#!/bin/zsh
+# Everything a commit to the Mac app must pass. Silent and without a server. Needs what build-app needs, and ffmpeg for the
+# player's tests.
+set -euo pipefail
+mac="${0:A:h:h}"
+cd "$mac"
+
+if grep -rnE '\b(print|debugPrint|dump|NSLog|os_log|fputs|printf|puts)\(|\bLogger\(|FileHandle\.standard' \
+  Sources/SegnoApp Tests --include='*.swift'; then
+  print -u2 "log through the app's Log"
+  exit 1
+fi
+# Colour is decided in the core and applied in one place of the app (REQ-COL-04). White and black in some strength are
+# ink, not colour.
+if grep -rnE '#[0-9a-fA-F]{6}\b|0x[0-9a-fA-F]{6}\b|\b(NS|CG|CI)?Color\((srgb|display|device|red|hue|rgb|cg|ns|calibrated|\.)|\.(accentColor|controlAccentColor)\b|\.(red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown)\b|\bpalette\.(raw|text|onAccent|backdrop)\b' \
+  Sources/SegnoApp --include='*.swift' | grep -v '^Sources/SegnoApp/Theme/'; then
+  print -u2 "colour belongs into Sources/SegnoApp/Theme"
+  exit 1
+fi
+xcrun swift-format lint --strict --recursive Sources/SegnoApp Tests Package.swift
+
+# With the proof that the app needs nothing of this machine (check-bundle).
+scripts/build-app dev
+swift test --quiet
+
+# The core and its player on this system (REQ-LIB-05), with the libmpv that the app brings along: only that one has the
+# patches for exact joins.
+cd "$mac/.."
+export MACOSX_DEPLOYMENT_TARGET=26.0 LIBRARY_PATH="$mac/.build/libmpv/prefix/lib"
+export DYLD_LIBRARY_PATH="$LIBRARY_PATH"
+cargo test --quiet --locked -p segno-client
+tests=(${(f)"$(cargo test --quiet --locked -p segno-player-mpv --no-run --message-format=json |
+  jq -r 'select(.profile.test and .executable) | .executable')"})
+(( $#tests )) || { print -u2 "the player has no tests"; exit 1 }
+for test in $tests; do
+  # One for another system only is empty here and needs no libmpv.
+  listed="$("$test" --list 2>/dev/null)" || { print -u2 "${test:t} does not start"; exit 1 }
+  [[ "$listed" == *': test'* ]] || continue
+  loaded="$(DYLD_PRINT_LIBRARIES=1 "$test" --list 2>&1 | grep -o '/.*/libmpv[^/]*$' || true)"
+  [[ "$loaded" == "$LIBRARY_PATH/libmpv.2.dylib" ]] || { print -u2 "${test:t} loads ${loaded:-no libmpv}"; exit 1 }
+done
+# One at a time: each has an ffmpeg and a libmpv of its own, and some go by the clock.
+cargo test --quiet --locked -p segno-player-mpv -- --test-threads 1
+print "all checks passed"

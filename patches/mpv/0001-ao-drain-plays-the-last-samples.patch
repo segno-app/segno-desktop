@@ -1,0 +1,29 @@
+Play the last samples before the output is closed.
+
+An output that fetches its samples itself (CoreAudio, WASAPI, PipeWire) counts as
+done as soon as it has taken the last ones. ao_drain() then reset it at once,
+although they are due only 10 to 25 ms later, or more with a wireless output.
+CoreAudio switched the device off up to 7 ms too early.
+Now ao_drain() waits until the last samples were due, at most one second.
+
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -495,6 +495,18 @@
+             mp_mutex_unlock(&p->lock);
+             ao_start(ao);
+             mp_mutex_lock(&p->lock);
++        }
++    }
++
++    // A pull AO has taken the last samples now, but it plays them only later.
++    if (!ao->driver->write) {
++        int64_t left;
++        while (!p->paused && !p->playing &&
++               (left = p->end_time_ns - mp_time_ns()) > 0)
++        {
++            if (mp_cond_timedwait(&p->wakeup, &p->lock,
++                                  MPMIN(left, MP_TIME_S_TO_NS(1))))
++                break;
+         }
+     }
+     mp_mutex_unlock(&p->lock);

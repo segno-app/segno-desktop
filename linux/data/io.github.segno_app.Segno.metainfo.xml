@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.segno_app.Segno</id>
+  <name>Segno</name>
+  <summary>Plays the music of your Segno server</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>Browse the albums, artists and playlists of your own Segno server and play them on this computer or on any other device that is signed in.</p>
+  </description>
+  <launchable type="desktop-id">io.github.segno_app.Segno.desktop</launchable>
+  <supports><control>pointing</control><control>keyboard</control><control>touch</control></supports>
+  <requires><display_length compare="ge">360</display_length></requires>
+</component>

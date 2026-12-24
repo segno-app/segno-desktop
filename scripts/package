@@ -1,0 +1,65 @@
+#!/bin/bash
+# Builds Segno for Linux as a Debian package for Ubuntu 26.04: target/package/segno-linux-<version>-x64.deb, on ARM
+# -arm64.deb.
+# The program is not called "segno": that is the server's, and both can be on one computer.
+# Raise the version in Cargo.toml first: an installed app only updates to a higher one.
+set -euo pipefail
+# Everyone may read what is installed, whatever the builder's own files allow.
+umask 022
+cd "$(dirname "$0")/.."
+
+id=io.github.segno_app.Segno
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+arch=$(dpkg --print-architecture)
+out=$PWD/target/package
+root=$out/root
+package=$out/segno-linux-$version-${arch/amd64/x64}.deb
+
+CARGO_ENCODED_RUSTFLAGS=$(scripts/release-flags)
+export CARGO_ENCODED_RUSTFLAGS
+SEGNO_APP_RELEASE=1 cargo build --release --locked -p segno-desktop --target-dir target/install
+
+rm -rf "$root" "$out/debian"
+install -Dsm755 target/install/release/segno-desktop "$root/usr/bin/segno-desktop"
+install -Dm644 -t "$root/usr/share/applications" "linux/data/$id.desktop"
+install -Dm644 -t "$root/usr/share/metainfo" "linux/data/$id.metainfo.xml"
+install -Dm644 -t "$root/usr/share/icons/hicolor/scalable/apps" "linux/data/icons/scalable/apps/$id.svg"
+# Our licence, and those of the crates and of Rust's own library in the program. The libraries it uses are packages of their own.
+doc=$root/usr/share/doc/segno-desktop
+mkdir -p "$doc"
+{
+    cat NOTICE
+    printf '\nThe licences of the Rust crates are in Rust-crates.txt.gz and Rust-library.html.gz beside this file.\n\n'
+    cat LICENSE
+} >"$doc/copyright"
+scripts/crate-licences segno-desktop | gzip -9n >"$doc/Rust-crates.txt.gz"
+gzip -9nc "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" >"$doc/Rust-library.html.gz"
+
+# The libraries, each in the version whose functions the app calls. The tool wants a source package's file beside it.
+mkdir -p "$out/debian" "$root/DEBIAN"
+printf 'Source: segno-desktop\n\nPackage: segno-desktop\nArchitecture: any\n' >"$out/debian/control"
+depends=$(cd "$out" && dpkg-shlibdeps -O root/usr/bin/segno-desktop | sed -n 's/^shlibs:Depends=//p')
+rm -r "$out/debian"
+[[ $depends == *libgtk-4-1* && $depends == *libadwaita-1-0* && $depends == *libmpv2* ]] ||
+    { echo "The needed libraries were not found: $depends" >&2; exit 1; }
+
+# GNOME Keyring is what keeps the sign-in; another password store will do as well.
+cat >"$root/DEBIAN/control" <<END
+Package: segno-desktop
+Version: $version
+Architecture: $arch
+Maintainer: The Segno Authors <segno-app@users.noreply.github.com>
+Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
+Depends: $depends
+Recommends: gnome-keyring | org.freedesktop.secrets
+Section: sound
+Priority: optional
+Description: Plays the music of your Segno server
+ Browse the albums, artists and playlists of your own Segno server and play
+ them on this computer or on any other device that is signed in.
+END
+scripts/check-paths "$root"
+dpkg-deb --root-owner-group --build "$root" "$package" >/dev/null
+rm -r "$root"
+echo "$package"
+echo "Install it with: sudo apt install ./$(basename "$package")"

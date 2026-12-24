@@ -1,0 +1,19 @@
+# Changelog
+
+All three apps share one version number. Each entry says which of them it is about, unless it is all.
+
+## 0.4.0 (not released yet)
+
+The first public version of Segno for Linux, Windows and Mac.
+
+- Browse artists, albums and playlists, and search them.
+- Play without a gap between the songs of an album, with the loudness values of your server.
+- One live queue for all your devices: see what plays, take it over, or play on another one.
+- DJs, ratings, and earlier queues to go on with.
+
+**Known limits**
+
+- Segno for Linux needs Ubuntu 26.04 or another system with GTK 4.20 and libadwaita 1.9.
+- Segno for Mac needs macOS 26 and Apple silicon.
+- On Linux, AAC songs have a pause of up to 23 ms between them.
+- The Windows installer and the Mac app are not signed by a known developer, so the system warns before the first start.

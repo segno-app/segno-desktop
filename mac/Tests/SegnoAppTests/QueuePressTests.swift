@@ -1,0 +1,245 @@
+import Foundation
+import SegnoClient
+import Testing
+
+@testable import SegnoApp
+
+/// What the queue's presses ask of the core (REQ-QUE-03 to 05, 08, REQ-BRW-08).
+@Suite("Queue presses")
+@MainActor
+struct QueuePressTests {
+  private let asked = Notes()
+  private let core: FakeCore
+  private let music: Music
+  private let hear: (Update) -> Void
+
+  init() throws {
+    let core = FakeCore(asked.note)
+    var heard: (any Listener)?
+    music = try Music(
+      account: SignedIn(
+        address: "http://localhost:7440", serverID: "s", serverName: "", userID: "u", userName: "", deviceID: "mac"),
+      start: { listener in
+        heard = listener
+        return core
+      }, signedOut: { _ in })
+    self.core = core
+    let listener = try #require(heard)
+    hear = { listener.update(update: $0) }
+  }
+
+  private func said(_ press: Press) -> String { "\(press)" }
+
+  /// The live queue is s1, s2, s3 at s2.
+  private func say(_ live: Live) async throws {
+    let before = music.changes
+    hear(.live(live: live))
+    hear(.songs(songs: ["s1", "s2", "s3"].map { Song.sample($0) }, missing: []))
+    hear(.readPageAgain)
+    try #require(try await eventually { music.changes > before })
+  }
+
+  @Test("a song is removed only after what was added before it has arrived, whichever way that was")
+  func editsWaitForEveryAdd() async throws {
+    try await say(.sample(state: .paused))
+    let ways: [(Music) -> Void] = [
+      { $0.playNext(["n"]) }, { $0.addToQueue(["n"]) }, { $0.playNext(artist: "ar") }, { $0.addToQueue(artist: "ar") },
+      { _ = $0.drop([.songs(["n"])], before: nil) }, { _ = $0.drop([.artist("ar")], before: nil) },
+    ]
+    for (index, way) in ways.enumerated() {
+      let before = asked.all.count
+      way(music)
+      music.queue.remove([music.queue.rows.ids[0]])
+      #expect(asked.all.count == before + 1 && music.queue.rows.ids.count == 2, "\(index)")
+      // Refused. The song goes, and that is refused as well.
+      music.queue.giveUp()
+      #expect(asked.all.last == said(.remove(indices: [0], songIds: ["s1"])), "\(index)")
+      music.queue.giveUp()
+      #expect(music.queue.rows.ids.count == 3, "\(index)")
+    }
+  }
+
+  @Test("what is dragged from the library is inserted where it was dropped")
+  func drops() async throws {
+    try await say(.sample(state: .paused))
+    core.library.withLock {
+      var songs = ["a", "b", "c"].map { Song.sample($0) }
+      songs[2].disc = 2
+      $0.pages["al"] = AlbumPage(album: .sample("al"), songs: songs)
+    }
+    let ids = music.queue.rows.ids
+    let at = { (songs: [String]) in
+      self.said(.insert(songs: .ids(ids: songs), at: 1, before: "s1", after: "s2"))
+    }
+    for (count, drag, press) in [
+      (1, MusicDrag.songs(["x", "x"]), at(["x", "x"])), (3, .album("al"), at(["a", "b", "c"])),
+      (5, .disc(album: "al", number: 2), at(["c"])), (7, .disc(album: "al", number: 1), at(["a", "b"])),
+      (
+        8, .artist("ar"),
+        said(.insert(songs: .artist(id: "ar", order: .discography, shuffle: false), at: 1, before: "s1", after: "s2"))
+      ),
+    ] {
+      #expect(music.drop([drag], before: ids[1]))
+      #expect(try await eventually { asked.all.last == press }, "\(count): \(drag)")
+      // The next one waits for these songs.
+      music.queue.giveUp()
+    }
+    // An album without songs has nothing to insert.
+    core.library.withLock { $0.pages["empty"] = AlbumPage(album: .sample("empty"), songs: []) }
+    #expect(music.drop([.album("empty")], before: nil) && music.drop([.songs(["y"])], before: ids[1]))
+    #expect(try await eventually { asked.all.contains("album empty") && asked.all.last == at(["y"]) })
+    music.queue.giveUp()
+    #expect(music.drop([.album("al")], before: ids[1]))
+    #expect(try await eventually { asked.all.last == at(["a", "b", "c"]) })
+    #expect(!asked.all.contains { $0.contains("ids: []") })
+    // Another queue is there before the album is read.
+    let count = asked.all.count
+    #expect(music.drop([.album("al")], before: ids[1]))
+    var other = Live.sample(state: .paused)
+    other.queue?.id = "r"
+    music.follow(other)
+    #expect(try await eventually { music.said?.words == Words.of(.queueChanged) })
+    #expect(asked.all.dropFirst(count) == ["album al"])
+    // A song that is gone says so.
+    #expect(music.drop([.album("gone")], before: nil))
+    #expect(try await eventually { music.said?.words == Words.of(read: ReadError.Gone) })
+  }
+
+  @Test("a drop on Now Playing, and Play Next, go right after the current song")
+  func playNext() async throws {
+    try await say(.sample(state: .playing, holder: "mac"))
+    let ids = music.queue.rows.ids
+    music.playNext(queued: [ids[0], ids[1]])
+    #expect(asked.all == [said(.move(indices: [0], songIds: ["s1"], to: 1))])
+    #expect(music.queue.rows.ids == [ids[1], ids[0], ids[2]])
+    var live = Live.sample(state: .playing, holder: "mac")
+    live.queue?.items = ["s2", "s1", "s3"]
+    live.queue?.currentIndex = 0
+    try await say(live)
+    #expect(music.dropToPlayNext([.queue([ids[2]])]))
+    #expect(asked.all.last == said(.move(indices: [2], songIds: ["s3"], to: 1)))
+    live.queue?.items = ["s2", "s3", "s1"]
+    try await say(live)
+    #expect(music.dropToPlayNext([.songs(["x"])]))
+    #expect(
+      try await eventually {
+        asked.all.last == said(.insert(songs: .ids(ids: ["x"]), at: 1, before: "s2", after: "s3"))
+      })
+  }
+
+  @Test("a DJ's queue takes drops and removals; what Segno refuses goes back")
+  func ofADJ() async throws {
+    try await say(.sample(state: .playing, holder: "mac", station: "calm"))
+    let ids = music.queue.rows.ids
+    #expect(music.drop([.queue([ids[2]])], before: ids[0]))
+    #expect(asked.all.last == said(.move(indices: [2], songIds: ["s3"], to: 0)))
+    #expect(music.queue.rows.ids == [ids[2], ids[0], ids[1]])
+    hear(.notice(notice: .refused(why: .queueChanged)))
+    #expect(try await eventually { music.said?.words == "The queue changed meanwhile" })
+    #expect(music.queue.rows.ids == ids)
+    #expect(music.drop([.songs(["x"])], before: nil))
+    #expect(
+      try await eventually {
+        asked.all.last == said(.insert(songs: .ids(ids: ["x"]), at: 3, before: "s3", after: nil))
+      })
+  }
+
+  @Test("queues: the live one plays on, another goes on where it was, a new one is empty or starts here")
+  func queues() async throws {
+    #expect(!music.canStartQueue)
+    try await say(.sample(state: .paused))
+    #expect(music.canStartQueue)
+    func queue(_ id: String) -> EarlierQueue {
+      EarlierQueue(
+        id: id, title: "", songCount: 1, playedAt: nil, playedBy: nil, finished: false, albums: [], cutBefore: false,
+        cutAfter: false,
+        leftOutBefore: 0, leftOutAfter: 0)
+    }
+    hear(.queues(queues: [queue("q"), queue("r")]))
+    #expect(try await eventually { music.queues?.count == 2 })
+    music.choose(queue("r"))
+    music.choose(queue("q"))
+    music.startQueue(from: music.queue.rows.ids[1])
+    music.startQueue()
+    #expect(
+      asked.all == [
+        said(.switch(queueId: "r")), said(.play),
+        said(.load(what: .songs(ids: ["s2", "s3"], name: nil), index: 0, positionMs: 0)), said(.new),
+      ])
+    #expect(!music.isPlaying(queue("q")))
+    try await say(.sample(state: .playing, holder: "mac"))
+    #expect(music.isPlaying(queue("q")) && !music.isPlaying(queue("r")))
+    music.choose(queue("q"))
+    #expect(asked.all.count == 4)
+    var empty = Live.sample(state: .paused)
+    empty.queue = .sample([])
+    try await say(empty)
+    #expect(!music.canStartQueue)
+  }
+
+  @Test("the playlist's name comes from the albums; a failure stays until it was seen")
+  func save() async throws {
+    #expect(SaveQueue(music) == nil)
+    try await say(.sample(state: .paused))
+    func name(_ albums: [String]) -> String {
+      SaveQueue.name(
+        for: albums.enumerated().map { index, album in
+          var song = QueueSong.sample(index, album)
+          song.song?.albumName = album
+          return song
+        }, today: Date(timeIntervalSince1970: 1_796_000_000), calendar: Calendar(identifier: .iso8601))
+    }
+    #expect(name(["Omega", "Omega"]) == "Omega" && name(["Omega", "Epica", "Omega"]) == "Omega, Epica")
+    #expect(name(["Omega", "Epica", "Nova"]) == "Omega + 2 more" && name([""]) == "Queue 2026-11-30")
+
+    let sheet = try #require(SaveQueue(music))
+    #expect(sheet.summary == "2 albums, 3 songs, 10m" && sheet.spokenSummary == "2 albums, 3 songs, 10 minutes")
+    sheet.name = "  "
+    #expect(!sheet.canSave)
+    sheet.name = " Mix "
+    core.library.withLock { $0.error = .NoAnswer }
+    await sheet.save()
+    #expect(sheet.failure == Words.of(read: ReadError.NoAnswer) && !sheet.isDone && sheet.canSave)
+    sheet.failure = nil
+    core.library.withLock { ($0.error, $0.takes) = (nil, .milliseconds(50)) }
+    async let first: Void = sheet.save()
+    #expect(try await eventually { asked.all.count == 2 } && !sheet.canSave)
+    // Return again, before Segno has answered.
+    await sheet.save()
+    await first
+    #expect(sheet.isDone && asked.all == ["save Mix of q", "save Mix of q"])
+    // It is still the queue that the sheet shows.
+    var other = Live.sample(state: .paused)
+    other.queue?.id = "r"
+    try await say(other)
+    await sheet.save()
+    #expect(sheet.failure == nil && asked.all.last == "save Mix of q" && asked.all.count == 3)
+  }
+
+  @Test("the words of an earlier queue")
+  func facts() throws {
+    let now = Date(timeIntervalSince1970: 1_796_040_000)
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    func time(_ ago: Double) -> String? {
+      QueueFacts.time(UInt64((now.timeIntervalSince1970 - ago) * 1_000), now: now, calendar: calendar)
+    }
+    #expect(time(-90) == "just now" && time(20) == "just now" && time(300) == "5 minutes ago")
+    #expect(time(3_700) == "1 hour ago" && time(86_400) == "yesterday" && time(3 * 86_400) == "3 days ago")
+    let album = { (title: String, played: Bool, resume: Double?) in
+      QueuedAlbum(title: title, artistName: "Epica", cover: nil, songCount: 4, played: played, resume: resume)
+    }
+    var queue = EarlierQueue(
+      id: "q", title: "Omega", songCount: 20, playedAt: nil, playedBy: nil, finished: false,
+      albums: [album("A", true, nil), album("B", false, 0.5), album("C", false, nil), album("D", false, nil)],
+      cutBefore: true, cutAfter: true, leftOutBefore: 10, leftOutAfter: 1)
+    #expect(QueueFacts.cut(queue) == "10 earlier albums · 1 more after")
+    #expect(QueueFacts.cover(0, of: queue) == "A · Epica\n11th of 15 · played")
+    #expect(QueueFacts.cover(1, of: queue) == "B · Epica\n12th of 15 · resumes here")
+    #expect(QueueFacts.cover(2, of: queue) == "C · Epica\n13th of 15 · up next")
+    #expect(QueueFacts.cover(3, of: queue) == "D · Epica\n14th of 15")
+    (queue.leftOutBefore, queue.leftOutAfter) = (20, 0)
+    #expect(QueueFacts.cut(queue) == "20 earlier albums" && QueueFacts.cover(0, of: queue).contains("21st of 24"))
+    #expect(QueueFacts.spoken(queue, isPlaying: true, device: "This Mac", time: "now") == "Playing, This Mac, now")
+  }
+}

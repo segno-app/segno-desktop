@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- One version for all apps, in Cargo.toml. -->
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../Cargo.toml')), '(?m)(?&lt;=^version = ")[^"]+').Value)</Version>
+    <Authors>The Segno Authors</Authors>
+    <Copyright>Copyright 2026 The Segno Authors</Copyright>
+    <Product>Segno for Windows</Product>
+    <!-- Source files are named without this computer's folders in what others get. -->
+    <PathMap Condition="'$(AppRelease)' == 'true'">$(MSBuildThisFileDirectory)=/segno-desktop/windows/</PathMap>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- A trimmed release (scripts/build-release.ps1) keeps [ComImport] and reflection JSON on, so their trim analysis
+         warnings are expected there and not errors. -->
+    <NoWarn Condition="'$(PublishTrimmed)' == 'true'">$(NoWarn);IL2026;IL2104;IL3000;IL3050;IL3052</NoWarn>
+  </PropertyGroup>
+</Project>

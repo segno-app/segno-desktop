@@ -1,0 +1,31 @@
+<UserControl x:Class="Segno.WinUI.Views.PlaylistPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:r="using:Segno.WinUI.Views.Rows">
+  <UserControl.Resources>
+    <r:RowSelector x:Key="Rows" />
+  </UserControl.Resources>
+  <!-- A 232 column (cover or mosaic, who made it) and the list 36 to its right. -->
+  <ScrollViewer x:Name="Scroller">
+    <Grid Padding="24,16,24,24" ColumnSpacing="36">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="232" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <StackPanel>
+        <Grid x:Name="Picture" Width="232" Height="232" CornerRadius="8" Translation="0,0,24">
+          <Grid.Shadow><ThemeShadow /></Grid.Shadow>
+          <c:CoverImage PlaceholderGlyph="&#xE90B;" CoverId="{x:Bind Page.CoverId, Mode=OneWay}" />
+        </Grid>
+        <TextBlock Margin="0,14,0,0" FontSize="13" Style="{StaticResource Secondary}" TextWrapping="Wrap" Text="{x:Bind Page.Comment, Mode=OneWay}" />
+      </StackPanel>
+      <StackPanel Grid.Column="1">
+        <c:LoadError Margin="0,0,0,14" Title="Couldn't load the playlist"
+                     Message="{x:Bind Page.Failure, Mode=OneWay}" IsOpen="{x:Bind Page.HasFailure, Mode=OneWay}" Retry="{x:Bind Page.ReloadCommand}" />
+        <ItemsRepeater ItemsSource="{x:Bind Page.Rows}" ItemTemplate="{StaticResource Rows}" />
+        <TextBlock Style="{StaticResource Secondary}" Text="This playlist has no songs yet." Visibility="{x:Bind Page.IsEmptyShown, Mode=OneWay}" />
+      </StackPanel>
+    </Grid>
+  </ScrollViewer>
+</UserControl>

@@ -1,0 +1,100 @@
+#!/bin/bash
+# Collects the source code of a built libmpv and of every library in it, which the LGPL asks to be offered
+# beside every package that brings them along (Windows and Mac; Segno for Linux uses the system's libmpv):
+#   scripts/library-sources <folder>
+# Run it on the computer that built libmpv, right after: the text stack is taken in the versions installed there. On Windows
+# in the same MSYS2 shell as build-libmpv.sh.
+set -euo pipefail
+out=${1:?usage: library-sources <folder>}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/.."
+
+case "$(uname -s)" in
+    Darwin)
+        system=mac work=mac/.build/libmpv
+        manifest=$work/prefix/share/segno/BundledLibraries.txt patches=(ffmpeg mpv) script=mac/scripts/build-libmpv ;;
+    MINGW* | MSYS*)
+        system=windows work=windows/.build/libmpv patches=(ffmpeg mpv mpv-windows) script=windows/scripts/build-libmpv.sh
+        [[ ${MSYSTEM:-} == CLANGARM64 ]] && work+=-arm64
+        manifest=$work/dist/BundledLibraries.txt ;;
+    *) echo "Segno for Linux brings no libraries along." >&2; exit 1 ;;
+esac
+[[ -f $manifest ]] || { echo "Build libmpv first: $script" >&2; exit 1; }
+
+fetch() { curl --fail --silent --show-error --location --retry 3 --output "$2" "$1"; }
+
+# From the formula that Homebrew keeps with what it installed: the address and the checksum of exactly that version.
+homebrew() {
+    local formula url sum file
+    formula=$(brew --prefix "$1")/.brew/$1.rb
+    url=$(sed -n 's/^  url "\([^"]*\)".*/\1/p' "$formula" | head -1)
+    sum=$(sed -n 's/^  sha256 "\([^"]*\)".*/\1/p' "$formula" | head -1)
+    file=$out/$(basename "$url")
+    fetch "$url" "$file"
+    echo "$sum  $file" | shasum -a 256 --check --quiet
+    cp "$formula" "$out/"
+}
+
+# MSYS2 publishes a source package for each version: the original source, its patches and its recipe.
+msys2() {
+    local package version base
+    package=$(pacman -Qq "$MINGW_PACKAGE_PREFIX-$1")
+    version=$(pacman -Q "$package" | cut -d' ' -f2)
+    base=$(sed -n '/^%BASE%$/{n;p;}' "/var/lib/pacman/local/$package-$version/desc")
+    local file=$base-$version.src.tar.zst
+    # Several packages can come from one source.
+    [[ -f $out/$file ]] || fetch "https://repo.msys2.org/mingw/sources/$file" "$out/$file"
+}
+
+# Every library that the build wrote into its list, also those with other licences: what is linked into libmpv is part of it.
+# One that is not known here stops the script.
+while IFS= read -r library; do
+    case "$system $library" in
+        *' mpv '* | *' FFmpeg '* | *' libass '* | *' libplacebo '*)
+            read -r _ name version _ <<<"$system $library"
+            name=$(tr '[:upper:]' '[:lower:]' <<<"$name")
+            cp "$work/downloads/$name-$version".tar.* "$out/" ;;
+        'mac libunibreak '*) homebrew libunibreak ;;
+        'mac HarfBuzz '*) homebrew harfbuzz ;;
+        'mac FriBidi '*) homebrew fribidi ;;
+        'mac FreeType '*) homebrew freetype ;;
+        'mac libpng '*) homebrew libpng ;;
+        'mac Brotli '*) homebrew brotli ;;
+        'mac Graphite2 '*) homebrew graphite2 ;;
+        'windows HarfBuzz '*) msys2 harfbuzz ;;
+        'windows Graphite2 '*) msys2 graphite2 ;;
+        'windows FreeType '*) msys2 freetype ;;
+        'windows FriBidi '*) msys2 fribidi ;;
+        'windows libunibreak '*) msys2 libunibreak ;;
+        'windows GLib '*) msys2 glib2 ;;
+        'windows libintl '*) msys2 gettext-runtime ;;
+        'windows libiconv '*) msys2 libiconv ;;
+        'windows PCRE2 '*) msys2 pcre2 ;;
+        'windows libpng '*) msys2 libpng ;;
+        'windows Brotli '*) msys2 brotli ;;
+        'windows bzip2 '*) msys2 bzip2 ;;
+        'windows zlib '*) msys2 zlib ;;
+        'windows libstdc++, '*) msys2 gcc ;;
+        'windows libc++, '*) msys2 libc++ ;;
+        'windows libunwind '*) msys2 libunwind ;;
+        'windows compiler-rt '*) msys2 compiler-rt ;;
+        'windows '*.dll' '*)
+            package=$(pacman -Qqo "$MINGW_PREFIX/bin/${library%% *}")
+            msys2 "${package#"$MINGW_PACKAGE_PREFIX-"}" ;;
+        *) echo "Where is the source of this one? $library" >&2; exit 1 ;;
+    esac
+done < <(grep -E ' \| (static|dynamic) \| ' "$manifest")
+
+for folder in "${patches[@]}"; do
+    mkdir -p "$out/patches"
+    cp -R "patches/$folder" "$out/patches/"
+done
+cp "$script" "$manifest" "$out/"
+cat >"$out/README.txt" <<END
+The source code of libmpv in Segno for $([[ $system == mac ]] && echo Mac || echo Windows) and of every library in it, as they were built for this release.
+BundledLibraries.txt lists all libraries. $(basename "$script") builds libmpv from the archives with the files in patches/, and
+holds every option; it belongs in a copy of the app's own source, at $script.
+The app loads libmpv as a file of its own, so a libmpv that you built can take its place.
+END
+ls "$out"

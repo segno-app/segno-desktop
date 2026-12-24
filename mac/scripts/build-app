@@ -1,0 +1,80 @@
+#!/bin/zsh
+# Builds the signed app with everything it needs: .build/Segno Dev.app, or with `release` .build/Segno.app.
+# The name is the one setting that all names in the app follow from (Sources/SegnoApp/Core/Names.swift; REQ-MAC-02).
+set -euo pipefail
+mac="${0:A:h:h}"
+case "${1:-dev}" in
+  dev) name="Segno Dev" kind=debug ;;
+  release) name="Segno" kind=release ;;
+  *) print -u2 "usage: build-app [dev|release]"; exit 2 ;;
+esac
+bundle_id="io.github.segno-app.${name// /-}"
+
+# Ad hoc ("-"), unless the environment or this clone names a certificate (README, Segno for Mac). An ad-hoc signature changes
+# with every build, and macOS asks about the network again each time.
+identity="${SEGNO_SIGNING_IDENTITY:-$(git -C "$mac" config segno.signingIdentity || true)}"
+identity="${identity:--}"
+if [[ "$identity" == - ]]; then
+  print -u2 "Signing ad hoc."
+elif ! security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null; then
+  print -u2 "The signing identity \"$identity\" is not in the keychain. Without it nothing is built."
+  exit 1
+fi
+
+mkdir -p "$mac/.build"
+"$mac/scripts/build-libmpv" > "$mac/.build/libmpv-build.log" 2>&1 || { tail -30 "$mac/.build/libmpv-build.log" >&2; exit 1 }
+"$mac/scripts/build-core" "$kind"
+cd "$mac"
+export SEGNO_APP_CORE="$kind"
+swift build --quiet --configuration "$kind" --product SegnoApp
+
+app="$mac/.build/$name.app"
+contents="$app/Contents"
+program="$contents/MacOS/$name"
+rm -rf "$app"
+mkdir -p "$contents/"{MacOS,Frameworks,Resources/Licenses}
+cp "$(swift build --configuration "$kind" --show-bin-path)/SegnoApp" "$program"
+cp -L ".build/core/$kind/"*.dylib "$contents/Frameworks/"
+cp ".build/libmpv/prefix/share/segno/BundledLibraries.txt" ".build/libmpv/prefix/share/segno/Licenses/"* \
+  "$contents/Resources/Licenses/"
+for own in LICENSE NOTICE; do cp "../$own" "$contents/Resources/Licenses/$own.txt"; done
+../scripts/crate-licences segno-client-ffi > "$contents/Resources/Licenses/Rust-crates.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$contents/Resources/Licenses/Rust-library.html"
+# SwiftPM and Homebrew's builds also look for libraries in folders of the build machine.
+for part in "$program" "$contents/Frameworks/"*; do
+  for folder in ${(f)"$(otool -l "$part" | awk '$1 == "path" { print $2 }')"}; do
+    [[ "$folder" == (@executable_path/../Frameworks|/usr/lib/swift) ]] || install_name_tool -delete_rpath "$folder" "$part"
+  done
+done 2> >(grep -v "invalidate the code signature" >&2)
+# The places of the object files, for a debugger on this Mac.
+[[ "$kind" == debug ]] || strip -S "$program" 2> >(grep -v "invalidate the code signature" >&2)
+
+cp Support/Info.plist "$contents/Info.plist"
+# The grey of selections and default buttons (REQ-MAC-01), which SwiftPM does not build.
+xcrun actool Support/Assets.xcassets --compile "$contents/Resources" --platform macosx --minimum-deployment-target 26.0 \
+  --output-partial-info-plist .build/assets.plist --errors --warnings --output-format human-readable-text > .build/assets.log
+[[ -f "$contents/Resources/Assets.car" ]] || { cat .build/assets.log >&2; exit 1 }
+put() { plutil -insert "$1" -string "$2" "$contents/Info.plist" }
+put CFBundleName "$name"
+put CFBundleDisplayName "$name"
+put CFBundleExecutable "$name"
+put CFBundleIdentifier "$bundle_id"
+# Grows with every commit, as macOS wants it of a build number.
+put CFBundleVersion "$((2000 + $(git rev-list --count HEAD)))"
+# One version for all apps, in Cargo.toml.
+put CFBundleShortVersionString "$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml)"
+# What is dragged in this app is no other one's (Names.dragType).
+plutil -insert UTExportedTypeDeclarations -json "[{\"UTTypeIdentifier\": \"${(L)bundle_id}.music\",
+  \"UTTypeDescription\": \"$name Music\", \"UTTypeConformsTo\": [\"public.data\"]}]" "$contents/Info.plist"
+# For About.
+put AppCoreVersion "$(cargo metadata --no-deps --format-version 1 --manifest-path ../Cargo.toml |
+  jq -er '.packages[] | select(.name == "segno-client") | .version')"
+put NSLocalNetworkUsageDescription "$name plays the music of your Segno server, which may be in your local network."
+
+# From scripts/make-icons.
+cp Support/Segno.icns "$contents/Resources/Segno.icns"
+
+codesign --force --sign "$identity" "$contents/Frameworks/"*.dylib "$app" 2> >(grep -v "replacing existing signature" >&2)
+"$mac/scripts/check-bundle" "$app"
+[[ "$kind" == debug ]] || ../scripts/check-paths "$app"
+print "$app"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Segno
+GenericName=Music Player
+Comment=Plays the music of your Segno server
+Exec=segno-desktop
+Icon=io.github.segno_app.Segno
+Categories=AudioVideo;Audio;Player;GTK;GNOME;
+Keywords=music;player;segno;albums;songs;
+StartupNotify=true
+X-GNOME-UsesNotifications=false

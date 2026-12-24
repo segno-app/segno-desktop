@@ -1,0 +1,53 @@
+#!/bin/bash
+# Builds Segno for Linux and installs it for this user, or removes it again with --remove.
+# Settings, the sign-in and the cache are kept in both cases.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+id=io.github.segno_app.Segno
+bin="$HOME/.local/bin"
+share="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+refresh() {
+    update-desktop-database -q "$share/applications" 2>/dev/null || true
+    gtk4-update-icon-cache -q -t -f "$share/icons/hicolor" 2>/dev/null || true
+}
+
+if [[ "${1:-}" == --remove ]]; then
+    rm -f "$bin/segno-desktop" "$share/applications/$id.desktop" "$share/metainfo/$id.metainfo.xml" \
+        "$share/icons/hicolor/scalable/apps/$id.svg"
+    refresh
+    echo "Segno is removed. Its settings are still in ${XDG_CONFIG_HOME:-$HOME/.config}/segno-desktop."
+    echo "Unless you signed out in the app, its sign-in is still in the password store, and valid."
+    exit
+fi
+
+missing=()
+pkg-config --atleast-version=4.20 gtk4 2>/dev/null || missing+=(libgtk-4-dev)
+pkg-config --atleast-version=1.9 libadwaita-1 2>/dev/null || missing+=(libadwaita-1-dev)
+pkg-config --exists mpv 2>/dev/null || missing+=(libmpv-dev)
+pkg-config --exists libpulse-mainloop-glib 2>/dev/null || missing+=(libpulse-dev)
+command -v blueprint-compiler >/dev/null || missing+=(blueprint-compiler)
+command -v glib-compile-resources >/dev/null || missing+=(libglib2.0-dev-bin)
+command -v cc >/dev/null || missing+=(build-essential)
+if ((${#missing[@]})); then
+    echo "Something is missing to build the app. This installs it:" >&2
+    echo "  sudo apt install ${missing[*]}" >&2
+    exit 1
+fi
+command -v cargo >/dev/null || { echo "Rust is missing: https://rustup.rs" >&2; exit 1; }
+
+# Its own folder, so that it does not take turns with development builds. Built as scripts/package does.
+CARGO_ENCODED_RUSTFLAGS=$(scripts/release-flags)
+export CARGO_ENCODED_RUSTFLAGS
+SEGNO_APP_RELEASE=1 cargo build --release --locked -p segno-desktop --target-dir target/install
+
+# The new file takes the place of the old one, which a running app keeps until it ends.
+install -Dm755 target/install/release/segno-desktop "$bin/.segno-desktop.new"
+mv -f "$bin/.segno-desktop.new" "$bin/segno-desktop"
+install -Dm644 "linux/data/icons/scalable/apps/$id.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 "linux/data/$id.metainfo.xml" "$share/metainfo/$id.metainfo.xml"
+mkdir -p "$share/applications"
+sed "s|^Exec=.*|Exec=\"$bin/segno-desktop\"|" "linux/data/$id.desktop" >"$share/applications/$id.desktop"
+refresh
+echo "Segno is installed. It is among your apps, and \"$bin/segno-desktop\" starts it."

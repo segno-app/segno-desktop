@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/segno_app/Segno/icons/scalable/apps">
+    <file alias="io.github.segno_app.Segno.svg">icons/scalable/apps/io.github.segno_app.Segno.svg</file>
+  </gresource>
+  <gresource prefix="/io/github/segno_app/Segno/icons/scalable/actions">
+    <file alias="segno-albums-symbolic.svg">icons/scalable/actions/segno-albums-symbolic.svg</file>
+    <file alias="segno-artists-symbolic.svg">icons/scalable/actions/segno-artists-symbolic.svg</file>
+    <file alias="segno-bolt-symbolic.svg">icons/scalable/actions/segno-bolt-symbolic.svg</file>
+    <file alias="segno-car-symbolic.svg">icons/scalable/actions/segno-car-symbolic.svg</file>
+    <file alias="segno-dislike-symbolic.svg">icons/scalable/actions/segno-dislike-symbolic.svg</file>
+    <file alias="segno-dj-symbolic.svg">icons/scalable/actions/segno-dj-symbolic.svg</file>
+    <file alias="segno-heart-symbolic.svg">icons/scalable/actions/segno-heart-symbolic.svg</file>
+    <file alias="segno-laptop-symbolic.svg">icons/scalable/actions/segno-laptop-symbolic.svg</file>
+    <file alias="segno-leaf-symbolic.svg">icons/scalable/actions/segno-leaf-symbolic.svg</file>
+    <file alias="segno-music-symbolic.svg">icons/scalable/actions/segno-music-symbolic.svg</file>
+    <file alias="segno-playlist-symbolic.svg">icons/scalable/actions/segno-playlist-symbolic.svg</file>
+    <file alias="segno-queues-symbolic.svg">icons/scalable/actions/segno-queues-symbolic.svg</file>
+    <file alias="segno-skip-album-symbolic.svg">icons/scalable/actions/segno-skip-album-symbolic.svg</file>
+    <file alias="segno-sparkle-symbolic.svg">icons/scalable/actions/segno-sparkle-symbolic.svg</file>
+    <file alias="segno-speaker-quiet-symbolic.svg">icons/scalable/actions/segno-speaker-quiet-symbolic.svg</file>
+    <file alias="segno-speaker-symbolic.svg">icons/scalable/actions/segno-speaker-symbolic.svg</file>
+    <file alias="segno-web-symbolic.svg">icons/scalable/actions/segno-web-symbolic.svg</file>
+  </gresource>
+</gresources>

@@ -1,0 +1,153 @@
+/* The album's backdrop: stock surfaces become tints over it. Only libadwaita's own variables are changed. */
+window.segno.backdrop {
+  --window-bg-color: #090B0D;
+  --view-bg-color: transparent;
+  --headerbar-bg-color: rgb(0 0 0 / 34%);
+  --headerbar-backdrop-color: rgb(0 0 0 / 34%);
+  --headerbar-shade-color: rgb(255 255 255 / 7%);
+  --headerbar-darker-shade-color: transparent;
+  --sidebar-bg-color: color-mix(in srgb, var(--accent-bg-color) 6%, rgb(0 0 0 / 34%));
+  --sidebar-backdrop-color: var(--sidebar-bg-color);
+  --sidebar-border-color: rgb(255 255 255 / 7%);
+}
+window.segno.backdrop, window.segno.backdrop popover, window.segno.backdrop dialog {
+  --popover-bg-color: color-mix(in srgb, var(--accent-bg-color) 10%, #25272a);
+  --dialog-bg-color: color-mix(in srgb, var(--accent-bg-color) 7%, #1d1f22);
+  --card-bg-color: rgb(255 255 255 / 7%);
+}
+/* The one stock control that keeps the desktop's accent otherwise. */
+window.segno link, window.segno button.link { color: var(--accent-color); }
+
+navigation-view-page, scrolledwindow, listview, gridview { background: none; }
+listview.plain > row { padding: 0; background: none; }
+
+.tile { padding: 0; background: none; box-shadow: none; font-weight: normal; border-radius: 8px; }
+/* The same for every script, so that names stand on one line side by side. */
+.tile label { line-height: 1.25em; }
+.tile:focus-visible { outline-offset: 3px; }
+/* On covers everything stays neutral. */
+button.over-cover { background: rgb(0 0 0 / 58%); color: white; padding: 0; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%); }
+button.over-cover.fine { box-shadow: inset 0 0 0 .5px rgb(255 255 255 / 14%); }
+/* It comes in 120 ms and goes in 80. */
+button.over-cover { opacity: 0; transform: scale(.85); transition: opacity 80ms ease-out, transform 80ms ease-out; }
+button.over-cover.shown { opacity: 1; transform: none; transition: opacity 120ms ease-out, transform 120ms ease-out; }
+button.over-cover:hover { background: rgb(0 0 0 / 72%); }
+button.over-cover { min-width: 28px; min-height: 28px; margin: 5px; }
+button.over-cover.large { min-width: 36px; min-height: 36px; margin: 7px; }
+/* A triangle looks off centre when it is in the middle. */
+button.over-cover image { padding-left: 2px; }
+/* An album's name beside the heading of its shelf. */
+.readout { opacity: 0; transition: opacity 120ms ease-out; }
+.readout.shown { opacity: var(--dim-opacity); }
+/* On a small cover, while the pointer is on its row. */
+.row-play { opacity: 0; background: rgb(0 0 0 / 45%); color: white; border-radius: 6px; transition: opacity 80ms ease-out; }
+.row-play.tiny { border-radius: 4px; }
+.row-ring { opacity: 0; transition: opacity 80ms ease-out; }
+row:hover .row-play, row:hover .row-ring, .tile.beside:hover .row-play, .tile.beside:hover .row-ring { opacity: 1; transition: opacity 120ms ease-out; }
+
+button.pager { min-width: 28px; min-height: 28px; padding: 0; }
+/* Sizes follow the size of text that is set for the desktop. */
+.page-title { font-size: 2.72em; font-weight: 800; }
+.artist-link { font-size: 1.23em; font-weight: 600; color: var(--accent-color); }
+
+.artist-link.plain { color: inherit; }
+.long-title { font-size: 1.77em; font-weight: 800; }
+.narrow-title { font-size: 1.5em; font-weight: 800; }
+.index { font-size: 1.02em; font-weight: 700; color: var(--accent-color); }
+.facts { font-size: .89em; }
+.arrow-down row.expander image.expander-row-arrow { -gtk-icon-transform: none; }
+.arrow-down row.expander:checked image.expander-row-arrow { -gtk-icon-transform: rotate(0.5turn); }
+/* Words that are a link, without the frame of a button. */
+button.words { padding: 0; min-height: 0; min-width: 0; background: none; font-weight: inherit; border-radius: 4px; }
+button.words:hover label { text-decoration: underline; }
+
+/* The picture stands on the margin, and the frame around it when pointed at stands out. */
+.tile.beside { padding: 6px; margin: 0 -6px; }
+.tile.beside:hover { background: rgb(255 255 255 / 7%); }
+.tile.beside:active { background: rgb(255 255 255 / 12%); }
+/* What Return opens in Search. */
+.tile.beside.best, list.lines > row.best:not(:selected) { background: rgb(255 255 255 / 7%); }
+.tile.beside.best:hover, list.lines > row.best:not(:selected):hover { background: rgb(255 255 255 / 10%); }
+.tile.beside.best:active, list.lines > row.best:not(:selected):active { background: rgb(255 255 255 / 12%); }
+
+.stars { margin-right: -4px; }
+.stars.below { margin: 4px 0 0 -4px; }
+button.star { min-width: 20px; min-height: 34px; padding: 0 4px; -gtk-icon-size: 20px; background: none; color: var(--accent-bg-color); }
+button.star.off { color: rgb(255 255 255 / 60%); }
+
+listview.lines, list.lines { background: none; }
+listview.lines > row, list.lines > row { border-radius: 8px; padding: 0 12px; }
+/* Their text stands on the margin. */
+list.outset { margin: 0 -12px; }
+
+/* Play and Pause turn into each other. */
+image.sign { opacity: 0; transform: scale(.7); transition: opacity 150ms cubic-bezier(.215, .61, .355, 1), transform 150ms cubic-bezier(.215, .61, .355, 1); }
+image.sign.seen { opacity: 1; transform: none; }
+
+.playerbar { padding: 8px 12px; }
+/* The backdrop is black there, and the queue column's tint ends before it. */
+window.segno.backdrop overlay-split-view > .sidebar-pane { background: linear-gradient(to top, transparent, var(--sidebar-bg-color) 320px); }
+window.segno.backdrop toolbarview.library > .bottom-bar { background: none; box-shadow: none; }
+/* libadwaita dims bars in an inactive window. The title bar says that already, and the music plays on. */
+window.segno toolbarview.library > .bottom-bar:backdrop > windowhandle { filter: none; }
+.song-button { padding: 4px; }
+.opens { background: rgb(0 0 0 / 58%); color: white; -gtk-icon-size: 20px; border-radius: 4px; opacity: 0; }
+.song-button:hover .opens, .song-button:focus-visible .opens { opacity: 1; }
+.time { font-size: .82em; }
+.muted { opacity: .55; }
+.muted:checked { opacity: 1; background: none; }
+/* Shuffle and Repeat that are on. A dislike is a press and has no plate. */
+.muted.mode:checked { background: color-mix(in srgb, currentColor 16%, transparent); }
+.muted.mode:checked:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
+.muted.mode:checked:active { background: color-mix(in srgb, currentColor 28%, transparent); }
+/* Icons as wide as every other icon button, until there is a name. */
+menubutton.picker > button { padding: 5px 9px; }
+/* No more ways to play. libadwaita does not show that on this button. */
+splitbutton:not(:disabled) > menubutton > button:disabled { opacity: .5; }
+menubutton.picker.on > button { background: color-mix(in srgb, var(--accent-bg-color) 24%, transparent); color: var(--accent-color); }
+menubutton.picker.on > button:hover { background: color-mix(in srgb, var(--accent-bg-color) 34%, transparent); }
+/* The queue's title bar has no more room for a DJ's name. */
+menubutton.narrow.named { margin-left: -6px; }
+menubutton.narrow.named > button { padding: 5px 6px; }
+button.play-bar { min-width: 40px; min-height: 40px; padding: 0; }
+button.play-np { min-width: 56px; min-height: 56px; padding: 0; -gtk-icon-size: 24px; }
+button.np-skip { min-width: 44px; min-height: 44px; padding: 0; -gtk-icon-size: 20px; }
+/* Bars without a knob. The one that has the keyboard is framed, the one that is pointed at grows. */
+.playerbar scale > trough, scale.np-scale > trough, scale.volume > trough { min-height: 4px; transition: min-height 120ms ease-out; }
+.playerbar scale:hover > trough, scale.np-scale:hover > trough, scale.volume:hover > trough { min-height: 6px; }
+.playerbar scale > trough > slider, scale.np-scale > trough > slider, scale.volume > trough > slider { opacity: 0; }
+.playerbar scale, scale.np-scale { padding-left: 0; padding-right: 0; }
+/* Closer to the bar than its room for the pointer would leave them. */
+.np-times { margin: -10px 0 10px; }
+.np-title { font-size: 1.77em; font-weight: 800; }
+progressbar.thin > trough, progressbar.thin > trough > progress { min-height: 2px; border-radius: 0; }
+progressbar.thin > trough { background: rgb(255 255 255 / 10%); }
+
+list.pick { background: none; }
+list.pick > row { border-radius: 8px; padding: 0 10px; }
+.pick-head { margin: 6px 10px; }
+
+listview.queue { padding: 0 8px 8px 8px; }
+listview.queue > row { padding: 0; border-radius: 6px; }
+.queue-row { padding: 0 8px; border-radius: 6px; }
+.queue-row.chosen { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); }
+.queue-row.drop-before { box-shadow: 0 -2px 0 0 var(--accent-bg-color); }
+.queue-row.drop-after { box-shadow: 0 2px 0 0 var(--accent-bg-color); }
+.dragged { padding: 6px 14px 6px 6px; border-radius: 8px; background: var(--popover-bg-color); color: var(--popover-fg-color); }
+/* The line shows where it goes. */
+.queue-place:drop(active) { box-shadow: none; }
+/* Messages stay clear of the player bar and of the buttons in Now Playing. */
+.with-player toast { margin-bottom: 88px; }
+
+/* The song that plays, in the list beside the large cover of Now Playing. */
+.beside-cover .accent { font-weight: 500; }
+.beside-cover .queue-row { padding: 0; }
+.beside-cover .time { font-size: 1em; }
+/* For the line of a drop above the first row. */
+.beside-cover { padding-top: 2px; }
+
+/* The album's colour comes in with the backdrop (REQ-COL-05), as long as `FADE`. */
+.accent, .artist-link, .index, button.star, .muted, .plate, menubutton.picker > button, button.play-bar, button.play-np,
+.playerbar scale highlight, .now-playing scale highlight {
+  transition: color 300ms ease-in-out, background-color 300ms ease-in-out;
+}

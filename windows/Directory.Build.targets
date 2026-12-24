@@ -1,0 +1,19 @@
+<Project>
+  <!--
+    Which libmpv build (scripts/build-libmpv.sh) goes next to the output: .build/libmpv/dist for x64 (MSYS2 UCRT64),
+    .build/libmpv-arm64/dist for arm64 (MSYS2 CLANGARM64). The target is the RuntimeIdentifier, else PlatformTarget,
+    else the architecture of the SDK that builds (a test project without a RID runs as the SDK's architecture).
+    Defined here, after the project file, so a RuntimeIdentifier set there counts; items are evaluated after it.
+  -->
+  <PropertyGroup>
+    <AppLibmpvArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</AppLibmpvArch>
+    <AppLibmpvArch Condition="'$(AppLibmpvArch)' == '' and '$(RuntimeIdentifier)' == '' and '$(PlatformTarget)' == 'ARM64'">arm64</AppLibmpvArch>
+    <AppLibmpvArch Condition="'$(AppLibmpvArch)' == '' and '$(RuntimeIdentifier)' == '' and '$(PlatformTarget)' != 'x64' and '$(NETCoreSdkRuntimeIdentifier)' == 'win-arm64'">arm64</AppLibmpvArch>
+    <AppLibmpvArch Condition="'$(AppLibmpvArch)' == ''">x64</AppLibmpvArch>
+    <AppLibmpvDist Condition="'$(AppLibmpvArch)' == 'arm64'">$(MSBuildThisFileDirectory).build\libmpv-arm64\dist\</AppLibmpvDist>
+    <AppLibmpvDist Condition="'$(AppLibmpvArch)' != 'arm64'">$(MSBuildThisFileDirectory).build\libmpv\dist\</AppLibmpvDist>
+    <AppCoreProfile Condition="'$(AppRelease)' == 'true'">release</AppCoreProfile>
+    <AppCoreProfile Condition="'$(AppCoreProfile)' == ''">debug</AppCoreProfile>
+    <AppCoreDll>$(MSBuildThisFileDirectory)..\target\$(AppCoreProfile)\segno_client_ffi.dll</AppCoreDll>
+  </PropertyGroup>
+</Project>

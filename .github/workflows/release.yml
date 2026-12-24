@@ -1,0 +1,168 @@
+# Builds the packages of all three apps. For a tag v<version> it also makes a draft of the release, with every file in it, for
+# a person to read and publish. Started by hand it only builds: the files are then at the end of the run's page.
+# The version is the one in Cargo.toml, for all three. Nothing here is signed with a certificate.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      mac-only:
+        description: Only the Mac's package, to try its build
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          [[ $GITHUB_REF_TYPE == tag ]] || exit 0
+          [[ $GITHUB_REF_NAME == "v$version" ]] ||
+            { echo "::error::The tag is $GITHUB_REF_NAME, and Cargo.toml says $version"; exit 1; }
+          scripts/release-notes "$version" >/dev/null
+
+  check:
+    needs: version
+    if: ${{ !inputs.mac-only }}
+    uses: ./.github/workflows/check.yml
+
+  linux:
+    needs: version
+    if: ${{ !inputs.mac-only }}
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-26.04 }
+          - { arch: arm64, runner: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux
+      - run: scripts/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: target/package/*.deb
+          if-no-files-found: error
+          retention-days: 1 # they are all in release-files
+
+  windows:
+    needs: version
+    if: ${{ !inputs.mac-only }}
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows
+      - run: windows\scripts\build-release.ps1
+      - shell: msys2 {0}
+        run: scripts/library-sources library-sources/windows-${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows-${{ matrix.arch }}
+          path: |
+            windows/.build/release/${{ needs.version.outputs.version }}/*.exe
+            windows/.build/release/${{ needs.version.outputs.version }}/*.zip
+          if-no-files-found: error
+          retention-days: 1 # they are all in release-files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-windows-${{ matrix.arch }}
+          path: library-sources
+          if-no-files-found: error
+          retention-days: 1 # they are all in release-files
+
+  mac:
+    needs: version
+    name: Mac
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the app's build number is the number of commits
+      - uses: ./.github/actions/mac
+      - run: mac/scripts/package
+        env:
+          SEGNO_SIGNING_IDENTITY: '-' # ad hoc
+      - run: scripts/library-sources library-sources/mac-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-mac-arm64
+          path: mac/.build/release/*.zip
+          if-no-files-found: error
+          retention-days: 1 # they are all in release-files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-mac-arm64
+          path: library-sources
+          if-no-files-found: error
+          retention-days: 1 # they are all in release-files
+
+  # Everything that a release has, as one download. A tag also makes the draft.
+  release:
+    needs: [version, check, linux, windows, mac]
+    if: ${{ !inputs.mac-only }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the draft
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: files
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sources-*
+          path: segno-library-sources-${{ needs.version.outputs.version }}
+          merge-multiple: true
+      - run: |
+          tar -cf "files/segno-library-sources-$VERSION.tar" "segno-library-sources-$VERSION"
+          cd files
+          sha256sum -- * >SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: files
+          retention-days: 7 # a tag has them in its release too
+      - if: github.ref_type == 'tag'
+        run: |
+          scripts/release-notes "$VERSION" >notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Segno $VERSION" --notes-file notes.md files/*
+        env:
+          GH_TOKEN: ${{ github.token }}

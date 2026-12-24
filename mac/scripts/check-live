@@ -1,0 +1,7 @@
+#!/bin/zsh
+# Signing in, connecting and signing out against a real Segno: a test server only. Silent. After scripts/check.
+#   SEGNO_APP_TEST_SERVERS=<host> SEGNO_APP_SIGN_IN=user@address SEGNO_APP_PASSWORD_FILE=<a file that only you can read> scripts/check-live
+set -euo pipefail
+: "${SEGNO_APP_SIGN_IN:?set it to user@address of a test server}" "${SEGNO_APP_PASSWORD_FILE:?set it to a file with the password}"
+cd "${0:A:h:h}"
+SEGNO_APP_SILENT=1 swift test --quiet --filter LiveTests

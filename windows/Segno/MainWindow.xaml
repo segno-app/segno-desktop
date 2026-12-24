@@ -1,0 +1,124 @@
+<Window x:Class="Segno.WinUI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:animatedvisuals="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals"
+        Title="Segno">
+  <!-- Our own near-black base, never Mica: Windows' accent and wallpaper must not tint the window. -->
+  <Grid x:Name="Root" Background="{ThemeResource WindowBaseBrush}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="48" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <!-- The page's album behind everything (Views/WindowBackdrop.cs, strengths in Themes/AlbumTint.cs). -->
+    <ContentControl x:Name="BackdropHost" Grid.RowSpan="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                    IsTabStop="False" IsHitTestVisible="False" />
+
+    <ContentControl x:Name="Host" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsTabStop="False" />
+
+    <!-- Now Playing covers the window under the title bar's controls. -->
+    <ContentControl x:Name="NowPlayingHost" Grid.RowSpan="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsTabStop="False" Visibility="Collapsed" />
+
+    <!-- What an action says back (Views/NoticeBar), over everything; MainWindow places it. -->
+    <ContentControl x:Name="NoticeHost" Grid.RowSpan="2" Canvas.ZIndex="3" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    IsTabStop="False" />
+
+    <!-- The mini player covers everything, the title bar included. -->
+    <ContentControl x:Name="MiniPlayerHost" Grid.RowSpan="2" Canvas.ZIndex="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsTabStop="False" Visibility="Collapsed" />
+
+    <TitleBar x:Name="AppTitleBar" IsBackButtonVisible="False" IsPaneToggleButtonVisible="False">
+      <!-- The queue's buttons sit right by the window buttons: no extra drag strip between them. The gaps beside the search
+           box drag the window. -->
+      <TitleBar.Resources>
+        <x:Double x:Key="TitleBarMinDragRegionWidth">0</x:Double>
+        <x:Double x:Key="TitleBarLeftHeaderPaddingWidth">8</x:Double>
+        <x:Double x:Key="TitleBarHeaderNegativeInsetPaddingWidth">8</x:Double>
+        <x:Double x:Key="TitleBarIconMaxWidth">18</x:Double>
+        <x:Double x:Key="TitleBarIconMaxHeight">18</x:Double>
+        <Thickness x:Key="TitleBarIconMargin">0,0,8,0</Thickness>
+        <HorizontalAlignment x:Key="TitleBarContentHorizontalAlignment">Stretch</HorizontalAlignment>
+        <Thickness x:Key="TitleBarCompactContentMargin">0</Thickness>
+      </TitleBar.Resources>
+      <TitleBar.LeftHeader>
+        <!-- Back as in Windows 11 Settings: no plate at rest, the subtle fills on hover and press. -->
+        <Button x:Name="BackButton" Width="40" Height="36" Margin="4,0,0,0" Padding="0" BorderThickness="0"
+                Background="Transparent" Visibility="Collapsed" Click="OnBack"
+                ToolTipService.ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back">
+          <Button.Resources>
+            <StaticResource x:Key="ButtonBackground" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush" />
+            <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SubtleFillColorTertiaryBrush" />
+            <StaticResource x:Key="ButtonBackgroundDisabled" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="ButtonBorderBrush" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="SubtleFillColorTransparentBrush" />
+          </Button.Resources>
+          <AnimatedIcon Width="16" Height="16">
+            <AnimatedIcon.Source><animatedvisuals:AnimatedBackVisualSource /></AnimatedIcon.Source>
+            <AnimatedIcon.FallbackIconSource><SymbolIconSource Symbol="Back" /></AnimatedIcon.FallbackIconSource>
+          </AnimatedIcon>
+        </Button>
+      </TitleBar.LeftHeader>
+      <!-- Without the app's name: beside Home it would look like the way there. As the bar's own icon it drags the window
+           and has its menu; the whole left header takes the pointer. -->
+      <TitleBar.IconSource>
+        <ImageIconSource ImageSource="ms-appx:///Assets/SegnoLogo-48.png" />
+      </TitleBar.IconSource>
+      <TitleBar.Content>
+        <Grid x:Name="BarContent">
+          <ContentControl x:Name="NavHost" IsTabStop="False" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" />
+          <!-- MainWindow sets its place and width (PlaceSearch). -->
+          <AutoSuggestBox x:Name="SearchBox" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"
+                          PlaceholderText="Search" QueryIcon="Find" TextChanged="OnSearchChanged" QuerySubmitted="OnSearchSubmitted"
+                          PreviewKeyDown="OnSearchKey" ToolTipService.ToolTip="Search (Ctrl+F)" AutomationProperties.Name="Search" />
+        </Grid>
+      </TitleBar.Content>
+      <TitleBar.RightHeader>
+        <StackPanel x:Name="TitleTools" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+          <!-- Now Playing has no player bar: its Play on, mute and close sit here. -->
+          <StackPanel x:Name="NowPlayingTools" Orientation="Horizontal" Spacing="4" Margin="0,0,12,0" VerticalAlignment="Center" Visibility="Collapsed">
+            <Button x:Name="NpPlayOnButton" MinWidth="32" Height="32" Padding="0" CornerRadius="4" />
+            <Button x:Name="NpMuteButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
+                    Click="OnNpMute">
+              <FontIcon x:Name="NpMuteGlyph" Glyph="&#xE767;" FontSize="16" />
+            </Button>
+            <Button Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
+                    ToolTipService.ToolTip="Close Now Playing (Esc)" AutomationProperties.Name="Close Now Playing" Click="OnNpClose">
+              <FontIcon Glyph="&#xE73F;" FontSize="16" />
+            </Button>
+          </StackPanel>
+          <Button x:Name="SettingsButton" Width="32" Height="32" Margin="0,0,12,0" Padding="0"
+                  Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Settings"
+                  AutomationProperties.Name="Settings" Click="OnSettings">
+            <FontIcon Glyph="&#xE713;" FontSize="16" />
+          </Button>
+          <!-- On every page and in Now Playing at the same place, over the queue column when it is open: what grows or comes
+               stands to the left. -->
+          <StackPanel x:Name="QueueTools" Orientation="Horizontal" Spacing="4" Margin="0,0,8,0" VerticalAlignment="Center">
+            <Button x:Name="DjButton" Height="32" MinWidth="32" Padding="0" CornerRadius="4" />
+            <Button x:Name="QueuesButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
+                    ToolTipService.ToolTip="Queues" AutomationProperties.Name="Queues">
+              <FontIcon Glyph="&#xE81E;" FontSize="16" />
+            </Button>
+            <ToggleButton x:Name="QueueButton" Style="{StaticResource BarToggleButton}" Width="32" Height="32" Content="&#xE90D;"
+                          ToolTipService.ToolTip="Queue (Ctrl+Alt+Q)" AutomationProperties.Name="Queue">
+              <!-- On: a quiet plate, not the accent fill. -->
+              <ToggleButton.Resources>
+                <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="PlateStrongBrush" />
+                <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="PlateHoverBrush" />
+                <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="PlateBrush" />
+                <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="InkBrush" />
+                <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="InkBrush" />
+                <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="InkBrush" />
+              </ToggleButton.Resources>
+            </ToggleButton>
+          </StackPanel>
+        </StackPanel>
+      </TitleBar.RightHeader>
+    </TitleBar>
+
+  </Grid>
+</Window>

@@ -1,0 +1,60 @@
+<Application x:Class="Segno.WinUI.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             RequestedTheme="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+        <ResourceDictionary Source="Themes/Inks.xaml" />
+        <ResourceDictionary Source="Themes/Styles.xaml" />
+        <rows:RowTemplates xmlns:rows="using:Segno.WinUI.Views.Rows" />
+      </ResourceDictionary.MergedDictionaries>
+      <!-- The Windows accent the stock controls read, here the album's (ThemeService). -->
+      <Color x:Key="SystemAccentColor">#47949C</Color>
+      <Color x:Key="SystemAccentColorLight1">#47949C</Color>
+      <Color x:Key="SystemAccentColorLight2">#47949C</Color>
+      <Color x:Key="SystemAccentColorLight3">#68BEC7</Color>
+      <Color x:Key="SystemAccentColorDark1">#47949C</Color>
+      <Color x:Key="SystemAccentColorDark2">#47949C</Color>
+      <Color x:Key="SystemAccentColorDark3">#47949C</Color>
+      <ResourceDictionary.ThemeDictionaries>
+        <!-- The album colour (Themes/ThemeService.cs sets these colours; strengths in Themes/AlbumTint.cs). Stock
+             controls read the overridden Fluent keys, the app's own views the Album* keys. -->
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="AlbumAccentBrush" Color="#47949C" />
+          <SolidColorBrush x:Key="AlbumAccentHoverBrush" Color="#56A3AB" />
+          <SolidColorBrush x:Key="AlbumAccentPressedBrush" Color="#36838B" />
+          <!-- The stock accent fills, rest / hover / pressed, so no step stays on the Windows blue. -->
+          <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#47949C" />
+          <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#56A3AB" />
+          <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#36838B" />
+          <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#0B0D0F" />
+          <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#B30B0D0F" />
+          <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#68BEC7" />
+          <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#68BEC7" />
+          <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#56A3AB" />
+          <SolidColorBrush x:Key="AlbumOnAccentBrush" Color="#0B0D0F" />
+          <SolidColorBrush x:Key="AlbumTextBrush" Color="#68BEC7" />
+          <!-- Text selection in text boxes: the accent, darkened so the white selected text reads (ThemeService). -->
+          <SolidColorBrush x:Key="AccentFillColorSelectedTextBackgroundBrush" Color="#2F6B71" />
+          <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#2F6B71" />
+          <!-- The player bar: the same album colour as the page. -->
+          <SolidColorBrush x:Key="PlayOnPlateBrush" Color="#2447949C" />
+          <SolidColorBrush x:Key="PlayOnEdgeBrush" Color="#4747949C" />
+          <SolidColorBrush x:Key="PlayOnHaloBrush" Color="#5947949C" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+          <SolidColorBrush x:Key="AlbumAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="AlbumAccentHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="AlbumAccentPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="AlbumOnAccentBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+          <SolidColorBrush x:Key="AlbumTextBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+          <SolidColorBrush x:Key="PlayOnPlateBrush" Color="Transparent" />
+          <SolidColorBrush x:Key="PlayOnEdgeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="PlayOnHaloBrush" Color="Transparent" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

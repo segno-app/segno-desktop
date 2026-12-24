@@ -1,0 +1,25 @@
+<ToggleButton x:Class="Segno.WinUI.Controls.ModeButton"
+              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              Style="{StaticResource BarToggleButton}" Foreground="{ThemeResource InkQuietBrush}">
+  <!-- In high contrast the stock colours stay: the system's highlight says that it is on. -->
+  <ToggleButton.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="SubtleFillColorTertiaryBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundDisabled" ResourceKey="SubtleFillColorTransparentBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="ModeOnBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="ModeOnHoverBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="PlateHoverBrush" />
+          <StaticResource x:Key="ToggleButtonBackgroundCheckedDisabled" ResourceKey="PlateStrongBrush" />
+          <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="InkBrush" />
+          <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="InkBrush" />
+          <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="InkBarGlyphBrush" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast" />
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </ToggleButton.Resources>
+</ToggleButton>

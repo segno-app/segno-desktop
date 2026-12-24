@@ -1,0 +1,12 @@
+#!/bin/zsh
+# Builds the released app and packs it for other Macs: .build/release/segno-macos-<version>-arm64.zip.
+set -euo pipefail
+mac="${0:A:h:h}"
+"$mac/scripts/build-app" release
+app="$mac/.build/Segno.app"
+version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+zip="$mac/.build/release/segno-macos-$version-arm64.zip"
+mkdir -p "${zip:h}"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+print "$zip"

@@ -1,0 +1,40 @@
+Let Windows convert the sample rate in shared mode.
+
+mpv converts a song to the mixer's rate itself, and with a new converter for every
+file. At each join of two songs the filter then starts from silence, which leaves
+an error of 0.3 ms: a faint tick between 44.1 kHz songs on a 48 kHz device.
+Now the stream has the songs' own rate and Windows converts it, across the joins.
+
+--- a/audio/out/ao_wasapi_utils.c
++++ b/audio/out/ao_wasapi_utils.c
+@@ -547,6 +547,11 @@
+ 
+     }
+ 
++    // The rate stays the song's. Windows converts it, see fix_format().
++    wformat->Format.nSamplesPerSec = ao->samplerate;
++    wformat->Format.nAvgBytesPerSec =
++        wformat->Format.nSamplesPerSec * wformat->Format.nBlockAlign;
++
+     return true;
+ exit_label:
+     MP_ERR(state, "Error finding shared mode format: %s\n",
+@@ -718,10 +723,17 @@
+     if (state->share_mode == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         MP_VERBOSE(state, "Trying buffer duration %lld us\n", bufferDuration / 10);
+ 
++    // Shared mode takes other rates than the mixer's only with these flags.
++    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
++    if (state->share_mode == AUDCLNT_SHAREMODE_SHARED) {
++        flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
++                 AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
++    }
++
+     MP_DBG(state, "IAudioClient::Initialize\n");
+     hr = IAudioClient_Initialize(state->pAudioClient,
+                                  state->share_mode,
+-                                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
++                                 flags,
+                                  bufferDuration,
+                                  bufferDuration,
+                                  &(state->format.Format),

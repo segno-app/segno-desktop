@@ -1,0 +1,70 @@
+#!/bin/bash
+# Draws the app icon for every system from the masters in icon/. The results are checked in, so no build needs this.
+# Runs on a Mac (sips draws SVG as macOS does, iconutil packs its icon) with ImageMagick.
+#   icon/segno.svg     the icon on the Mac's grid: the tile fills 824 of 1024
+#   icon/segno-32.svg  drawn for 32 px, and icon/segno-16.svg for 16 px
+set -euo pipefail
+cd "$(dirname "$0")/.."
+linux=linux/data/icons/scalable/apps/io.github.segno_app.Segno.svg
+windows=windows/Segno/Assets
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+
+without_shadow() {
+    perl -0pe 's{\n  <g id="shadow">.*?\n  </g>}{}s' "$1"
+}
+# Windows has no margin around an icon: the tile grows to the edges. `right` moves the S, in parts of 1024.
+to_the_edges() { # <svg> <right>
+    without_shadow "$1" | RIGHT=$2 perl -pe '
+        s{<g id="(tile-layer|rim-layer|bars|glyph-shadow)">}{
+            my $x = -124.27 + ($1 =~ /^(tile|rim)-layer$/ ? 0 : $ENV{RIGHT});
+            qq(<g id="$1" transform="translate($x -124.27) scale(1.24272)">)}e'
+}
+draw() { # <svg> <size> <png>
+    sips -s format png "$1" --out "$work/large.png" >/dev/null
+    # For the sizes that 1024 is a multiple of, every pixel is the mean of its own square and of nothing else.
+    local filter=(-filter Box)
+    ((1024 % $2)) && filter=()
+    magick "$work/large.png" ${filter[@]+"${filter[@]}"} -resize "$2x$2" -strip "$3"
+}
+
+# GNOME wants no shadow in the file.
+without_shadow icon/segno.svg | perl -0pe 's/\n  <!--.*?-->//s; s{<title>.*?</title>}{<title>Segno</title>}' >"$linux"
+
+to_the_edges icon/segno-16.svg 0 >"$work/16.svg"
+to_the_edges icon/segno.svg 24 >"$work/32.svg" # each bar and each gap is a pixel wide then
+to_the_edges icon/segno.svg 0 >"$work/other.svg"
+sizes=(16 20 24 32 40 48 64 96 128 256)
+for size in "${sizes[@]}"; do
+    from=$work/$size.svg
+    [[ -f $from ]] || from=$work/other.svg
+    draw "$from" "$size" "$work/$size.png"
+done
+cp "$work/48.png" "$windows/SegnoLogo-48.png"
+cp "$work/256.png" "$windows/SegnoLogo-256.png"
+# ImageMagick would store all but the largest uncompressed.
+python3 - "$windows/Segno.ico" "$work" "${sizes[@]}" <<'END'
+import pathlib, struct, sys
+
+target, work, *sizes = sys.argv[1:]
+images = [(int(size), pathlib.Path(work, f"{size}.png").read_bytes()) for size in sizes]
+place = 6 + 16 * len(images)
+entries = b""
+for size, image in images:
+    entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(image), place)
+    place += len(image)
+head = struct.pack("<HHH", 0, 1, len(images))
+pathlib.Path(target).write_bytes(head + entries + b"".join(image for _, image in images))
+END
+
+# The Mac's grid is the masters' own. Its files are called by half their size where a pixel is half a point.
+set=$work/Segno.iconset
+mkdir "$set"
+for size in 16 32 64 128 256 512 1024; do
+    from=icon/segno-$size.svg
+    [[ -f $from ]] || from=icon/segno.svg
+    draw "$from" "$size" "$work/mac.png"
+    ((size == 64 || size == 1024)) || cp "$work/mac.png" "$set/icon_${size}x$size.png"
+    ((size == 16)) || cp "$work/mac.png" "$set/icon_$((size / 2))x$((size / 2))@2x.png"
+done
+iconutil -c icns -o mac/Support/Segno.icns "$set"

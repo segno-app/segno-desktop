@@ -1,0 +1,53 @@
+<UserControl x:Class="Segno.WinUI.Views.MiniPlayerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Segno.WinUI.Controls"
+             RequestedTheme="Dark">
+  <!-- Mini player: the cover fills the compact overlay; song, progress and transport over a shade at the
+       foot, the way back to the full window at the top beside Windows' own close button. -->
+  <Grid Background="{ThemeResource MiniPlayerBaseBrush}">
+    <c:CoverImage Radius="0" Largest="500" CoverId="{x:Bind Playback.CoverId, Mode=OneWay}" />
+    <Border Height="32" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="{ThemeResource TopShadeColor}" Offset="0" />
+          <GradientStop Color="{ThemeResource ShadeEndColor}" Offset="1" />
+        </LinearGradientBrush>
+      </Border.Background>
+    </Border>
+    <!-- The caption region (drag) stops short of the full-window button and Windows' close button. -->
+    <Grid x:Name="DragStrip" Height="32" Margin="0,0,86,0" VerticalAlignment="Top" Background="Transparent" />
+    <Button x:Name="FullWindowButton" Width="40" Height="32" Margin="0,0,46,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+            Padding="0" Background="Transparent" BorderThickness="0" Command="{x:Bind Shell.ToggleMiniPlayer}"
+            ToolTipService.ToolTip="Back to the full window (Ctrl+Shift+M)" AutomationProperties.Name="Full window">
+      <FontIcon Glyph="&#xE73F;" FontSize="12" />
+    </Button>
+    <StackPanel VerticalAlignment="Bottom" Padding="16,40,16,14">
+      <StackPanel.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="{ThemeResource ShadeEndColor}" Offset="0" />
+          <GradientStop Color="{ThemeResource FootShadeColor}" Offset="0.45" />
+          <GradientStop Color="{ThemeResource FootShadeColor}" Offset="1" />
+        </LinearGradientBrush>
+      </StackPanel.Background>
+      <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Playback.Title, Mode=OneWay}" />
+      <TextBlock FontSize="12" Foreground="{ThemeResource InkSoftBrush}" TextTrimming="CharacterEllipsis" Text="{x:Bind Playback.Artist, Mode=OneWay}" />
+      <!-- The same plain fill bar as the player bar: no thumb; click or drag to seek. Taking over, no audio output,
+           playback failed take its place. -->
+      <c:FillBar x:Name="SeekBar" Margin="0,10,0,0" AutomationProperties.Name="Seek" Fill="{ThemeResource AlbumAccentBrush}"
+                 Maximum="{x:Bind Max(Playback.Duration), Mode=OneWay}" Value="{x:Bind Playback.Position, Mode=OneWay}" IsEnabled="{x:Bind Playback.CanSeek, Mode=OneWay}"
+                 Visibility="{x:Bind Playback.ShowsTime, Mode=OneWay}" />
+      <TextBlock Margin="0,10,0,0" Height="16" FontSize="12" Foreground="{ThemeResource InkSoftBrush}" TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                 Text="{x:Bind Playback.TimeReplacement, Mode=OneWay}" Visibility="{x:Bind Playback.ShowsTimeReplacement, Mode=OneWay}" />
+      <StackPanel Margin="0,10,0,0" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="22">
+        <Button Style="{StaticResource BarButton}" Content="&#xE892;" Command="{x:Bind Playback.Previous}"
+                ToolTipService.ToolTip="Previous" AutomationProperties.Name="Previous" />
+        <Button x:Name="PlayPauseButton" Style="{StaticResource PlayButton}" Width="36" Height="36" FontSize="14" Content="{x:Bind Playback.PlayGlyph, Mode=OneWay}"
+                Command="{x:Bind Playback.TogglePlay}" ToolTipService.ToolTip="{x:Bind Playback.PlayTip, Mode=OneWay}"
+                AutomationProperties.Name="{x:Bind Playback.PlayTip, Mode=OneWay}" />
+        <Button Style="{StaticResource BarButton}" Content="&#xE893;" Command="{x:Bind Playback.Next}"
+                ToolTipService.ToolTip="Next" AutomationProperties.Name="Next" />
+      </StackPanel>
+    </StackPanel>
+  </Grid>
+</UserControl>
