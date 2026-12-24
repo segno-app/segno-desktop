@@ -178,6 +178,11 @@ a test server and play there, without sound. They change the account's queues an
 All three take `SEGNO_APP_TEST_SERVERS`, `SEGNO_APP_SIGN_IN` as `user@address`, and `SEGNO_APP_PASSWORD_FILE`; each says at its top
 what else it needs. The ones on Windows and the Mac run after the checks there.
 
+## Taking part
+
+Issues and pull requests are welcome. [AGENTS.md](AGENTS.md) has the rules and says when a change is ready. Please report security problems in private,
+as [SECURITY.md](SECURITY.md) says.
+
 ## Documents
 
 | Document | What it holds |

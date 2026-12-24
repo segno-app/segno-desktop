@@ -47,10 +47,13 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 
 ## When a change is ready
 
-1. The check of your system passes. A change of the core or of a shared word touches the other apps too: change them as well, and note which of
-   the checks you could not run.
+1. The check of your system passes. A change of the core or of a shared word touches the other apps too: change them as well, and say in
+   the pull request which of the checks you could not run. GitHub runs them for all three systems; for a first pull request from outside only
+   after the maintainer has approved it.
 2. After a change of `Cargo.lock`, `cargo deny check licenses` passes too (`cargo install --locked cargo-deny@0.22.3`).
 3. The documents say what is true now, in the same commit. `CHANGELOG.md` has a line if users notice the change.
 4. You looked at every page you changed: no test looks at the pages of the Linux and Windows apps. "Development builds" in `README.md` says how
    to take pictures of them.
 5. The commit's first line says what is different for the user or the reader, and its text names the requirement (REQ).
+
+Then open a pull request against `main`. Questions for the maintainer go into an issue; problems of security never do (`SECURITY.md`).
