@@ -57,7 +57,7 @@ git clone https://github.com/segno-app/segno-desktop.git
 cd segno-desktop
 ```
 
-[rustup](https://rustup.rs) is needed everywhere. It installs the pinned Rust version by itself. Open a new terminal after
+Leave about 10 GB of room for what a build makes. [rustup](https://rustup.rs) is needed everywhere. It installs the pinned Rust version by itself. Open a new terminal after
 installing it, or the commands do not find Rust.
 
 ### Segno for Linux
@@ -82,7 +82,8 @@ case.
 
 Runs on Windows 10 22H2 or later, x64 or ARM64. To build it, on the kind of computer it is for:
 
-1. The [.NET 10 SDK](https://dotnet.microsoft.com/download), Git, and the C++ build tools of Visual Studio, which Rust needs.
+1. The [.NET 10 SDK](https://dotnet.microsoft.com/download), Git, and the C++ build tools, which Rust needs: the workload "Desktop
+   development with C++" of the [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
    On ARM64 also their optional part "C++ Clang tools for Windows", which compiles one of the crates.
 2. `cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --rev b9c7a749336545753068aff0e454cefe392ae22d --locked`,
    which writes the C# binding of the core. That is its v0.12.1+v0.32.2.
@@ -95,24 +96,27 @@ Runs on Windows 10 22H2 or later, x64 or ARM64. To build it, on the kind of comp
      $p-python $p-python-jinja $p-freetype $p-harfbuzz $p-fribidi $p-libunibreak $p-zlib $p-bzip2 $p-libiconv $p-vulkan-headers
    ```
 
-   Then, in the same shell and in this repository, once: `windows/scripts/build-libmpv.sh`.
+   When it cannot find a package or a file, bring MSYS2 up to date first: `pacman -Syu`, twice. Then go to this repository in the same
+   shell (`C:\code` is `/c/code` there) and run once: `windows/scripts/build-libmpv.sh`. It takes about 20 minutes.
 4. For the installer, [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+5. For the checks, any [FFmpeg](https://ffmpeg.org/download.html#build-windows) whose `ffmpeg.exe` is on the `PATH`.
 
-In PowerShell:
+In PowerShell. If it refuses to run scripts, allow them for this window: `Set-ExecutionPolicy -Scope Process Bypass`.
 
 | Command | Does |
 |---|---|
 | `windows\scripts\build-release.ps1` | Builds an installer and a zip in `windows\.build\release\`. The installer needs no administrator rights and brings everything along; Settings > Apps removes the app again. `-NoInstaller` makes the zip only |
 | `windows\scripts\build-core.ps1` | Builds the core and its C# binding, for the development build. After every change to the core |
-| `dotnet build windows\Segno -p:Platform=x64`, or `arm64` | The development build. After `build-core.ps1`. It says where it puts `Segno.dll`; `Segno.exe` beside it is the app |
+| `dotnet build windows\Segno -p:Platform=x64`, or `arm64` | The development build. After `build-libmpv.sh` and `build-core.ps1`: without libmpv it builds, but cannot start |
+| `windows\Segno\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\Segno.exe` | Starts it. On ARM64 with `arm64` and `win-arm64` in the path |
 | `windows\scripts\check-windows.ps1` | Everything a commit must pass there. Needs `ffmpeg` on the `PATH` |
 
 ### Segno for Mac
 
 Runs on macOS 26 or later on Apple silicon. To build it:
 
-1. Xcode 26.
-2. `brew install meson ninja pkgconf libunibreak harfbuzz fribidi freetype libpng graphite2 vulkan-headers jq`, and `ffmpeg` for the checks.
+1. Xcode 26. Open it once, so that it sets itself up; `xcodebuild -version` has to answer.
+2. With [Homebrew](https://brew.sh): `brew install meson ninja pkgconf libunibreak harfbuzz fribidi freetype libpng graphite2 vulkan-headers jq`, and `ffmpeg` for the checks.
 
 That is enough. The app is then signed ad hoc, and that signature changes with every build, so macOS asks for the local
 network again after each one. If you build often, sign with a certificate of your own: in Keychain Access, Certificate
@@ -123,10 +127,10 @@ signing. Then tell your clone its name, once: `git config segno.signingIdentity 
 
 | Command | Does |
 |---|---|
-| `mac/scripts/build-app release` | Builds `mac/.build/Segno.app`. The first build makes libmpv and takes a few minutes |
+| `mac/scripts/build-app release` | Builds `mac/.build/Segno.app`. The first build makes libmpv and takes a few minutes. Warnings about deprecated functions are normal; its last line is the path of the app |
 | `mac/scripts/package` | The same, packed as a zip for other Macs in `mac/.build/release/` |
 | `mac/scripts/build-app` | The development build. `open "mac/.build/Segno Dev.app"` starts it |
-| `mac/scripts/check` | Everything a commit must pass there |
+| `mac/scripts/check` | Everything a commit must pass there. Run it while you are signed in to the Mac's desktop, not over ssh: some tests need windows, the clipboard and the keychain |
 
 An app you built runs on your own Mac. On another one macOS has to be told to open it, as under "Install".
 
@@ -143,10 +147,31 @@ are read from the environment, by development builds only:
 | `SEGNO_APP_SILENT=1` | No sound; on the Mac also no window in sight |
 | `SEGNO_APP_SIGN_IN` | Signs in at the start, for this run only. On the Mac it is `user@address`, with the password in the file `SEGNO_APP_PASSWORD_FILE`; on Linux and Windows `user:password@address` |
 | `SEGNO_APP_KEEP=1` | Keeps that sign-in |
-| `SEGNO_APP_PICTURES` | Windows and Mac. A folder: an empty `name.want` in it becomes a picture of the window, `name.png`. On the Mac the file may hold steps that come first, which `mac/Sources/SegnoApp/Mac/TestPictures.swift` lists |
+| `SEGNO_APP_PICTURES` | Windows and Mac. A folder that exists already: an empty `name.want` in it becomes a picture of the window, `name.png`. On the Mac the file may hold steps that come first, which `mac/Sources/SegnoApp/Mac/TestPictures.swift` lists |
+
+**Pictures on Linux.** A development build that runs writes a picture of its window with
+
+```bash
+gdbus call --session --dest io.github.segno_app.Segno.Devel --object-path /io/github/segno_app/Segno/Devel \
+  --method org.gtk.Actions.Activate test-screenshot '[<"/home/you/page.png">]' {}
+```
+
+`linux/src/driving.rs` lists what else it can be told in this way. Without a screen, start it with
+`xvfb-run dbus-run-session cargo run -p segno-desktop` (packages `xvfb` and `xauth`), and call `gdbus` in the same session.
 
 **The log** of a development build: on Linux it is what the app prints in the terminal, with `SEGNO_APP_LOG=debug` for more; on
 Windows `%LOCALAPPDATA%\Segno-development\logs\segno.log`; on the Mac `~/Library/Logs/Segno Dev/segno.log`.
+
+**What it keeps.** All development builds of an account on a computer share their settings, their sign-in and what they have saved, whatever
+clone they come from, and only one of them runs at a time: a second one brings the first to the front, or says that
+it runs already from another folder. To begin afresh, sign out in the
+app, quit it and delete its folders:
+
+| System | Folders |
+|---|---|
+| Linux | `~/.config/segno-desktop-devel`, `~/.local/share/segno-desktop-devel`, `~/.cache/segno-desktop-devel` |
+| Windows | `%LOCALAPPDATA%\Segno-development`. The app also puts itself into the Start menu, as "Segno (Development)" |
+| Mac | `~/Library/Application Support/Segno Dev`, `~/Library/Caches/Segno Dev`. Its settings: `defaults delete io.github.segno-app.Segno-Dev` |
 
 **Tests against a real Segno.** `scripts/check-live`, `windows\scripts\check-live.ps1` and `mac/scripts/check-live` sign in to
 a test server and play there, without sound. They change the account's queues and plays, so give them an account of its own.

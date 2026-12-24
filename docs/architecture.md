@@ -486,6 +486,8 @@ segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segn
   changes GObject models, the widgets are bound to those, and a click sends a command.
 - `app` (start, single instance, quit) · `window` (navigation, queue column, player bar) · `pages` · `widgets` (each
   with its reason, REQ-P-01) · `theme` · `desktop` (MPRIS, Secret Service, suspend, inhibit, network changes).
+- **Words**: those of a page are in `linux/ui/*.blp` or in its file in `linux/src/pages`, those that several pages use in
+  `linux/src/words.rs`. The apps are in English only; there are no translations.
 - The updates come over a channel into GTK's main loop. Nothing in the UI waits for the core.
 - **Lists** use `GtkListView` over models that are changed by the core's differences, so rows keep
   selection, focus and scroll position.
@@ -585,7 +587,7 @@ The core runs on its own threads, so it works on while the main thread waits. Th
 | Services | requests, push, files | a local test server, real sockets and files |
 | Player | FLAC and Opus without a missing or extra sample, MP3 and AAC to the end, seeking, broken streams | real libmpv into a file, samples compared |
 | Contract | the machine tests' main sequences against the real Segno | a test server, so the fake cannot drift from Segno |
-| App | models, theme and pages | GTK on an invisible display, and screenshots |
+| App | models, theme, words; on the Mac also pages | the check of each system. Pages on Linux and Windows have no automatic test: look at them, or take pictures of a development build |
 
 The stand-in for Segno answers single cases from a script. For the random runs it knows only leases, their expiry and
 return, routing and transfer, versions and play counting. Everything else is tested against the real Segno.

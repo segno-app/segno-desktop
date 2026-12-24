@@ -1,6 +1,7 @@
 # Changelog
 
 All three apps share one version number. Each entry says which of them it is about, unless it is all.
+The number in `Cargo.toml` is raised to that of the next release just before it.
 
 ## 0.4.0 (not released yet)
 

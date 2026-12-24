@@ -12,7 +12,8 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 1. `README.md`, "Build": the tools for your system and the commands that build, start and check its app. No Segno server is
    needed for that.
 2. Run the check of your system once before you change anything: `scripts/check`, `windows\scripts\check-windows.ps1` or
-   `mac/scripts/check`. It ends with "all checks passed".
+   `mac/scripts/check`. It ends with "all checks passed". The first run
+   compiles for several minutes, and needs `ffmpeg` and, on Windows, the project's own libmpv: `README.md` says how to get both.
 3. `docs/requirements.md` says what the apps must do, `docs/architecture.md` how the core does it and why, and
    `docs/design-guide.md` how it looks. `docs/api-v1.md` is what the server does.
 4. What all apps share is in `segno-client/` (state, queue, network) and `segno-player-mpv/` (sound). Each app is in a folder of its
@@ -23,10 +24,11 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 - **The core has no UI.** `segno-client` knows nothing of GTK, WinUI or any desktop. Only plain data goes in and
   out. What both apps would otherwise write twice belongs in it; how something looks belongs in the app.
 - **One look.** `docs/design-guide.md` holds the look and words all apps share, and every allowed difference with its reason. Read
-  it before changing a view, a mark or a word.
+  it before changing a view, a mark or a word. Search for a word in `linux/`, `windows/` and `mac/` first: it changes in all of
+  them, or the guide's section 10 gets the difference with its reason.
 - **Native first.** Use the platform's own components. One of our own needs a one-line reason (REQ-P-01).
 - **Requirements first.** Work names the requirement it meets (`docs/requirements.md`). Behaviour that no requirement
-  covers is a question for the maintainer.
+  covers is a question for the maintainer. A word or a measure needs no requirement: the design guide decides it.
 - **The contract** is `docs/api-v1.md`, a byte-for-byte copy of the Segno server's own document. A gap in it is a
   question for the maintainer, never a workaround.
 - **Segno owns the state and the derived data.** The app shows Segno's live state, sends commands, and plays only with a
@@ -42,3 +44,13 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 - **Documents** say how things work now, without dates or history. A change of behaviour changes its document in the same
   commit. Comments and test names cite requirements (REQ) and sections of the contract (§), not people or reviews.
 - **Private things stay out**: no names of your hosts, servers, accounts or people in code, tests or documents.
+
+## When a change is ready
+
+1. The check of your system passes. A change of the core or of a shared word touches the other apps too: change them as well, and note which of
+   the checks you could not run.
+2. After a change of `Cargo.lock`, `cargo deny check licenses` passes too (`cargo install --locked cargo-deny@0.22.3`).
+3. The documents say what is true now, in the same commit. `CHANGELOG.md` has a line if users notice the change.
+4. You looked at every page you changed: no test looks at the pages of the Linux and Windows apps. "Development builds" in `README.md` says how
+   to take pictures of them.
+5. The commit's first line says what is different for the user or the reader, and its text names the requirement (REQ).
