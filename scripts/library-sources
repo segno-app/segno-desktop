@@ -4,6 +4,8 @@
 #   scripts/library-sources <folder>
 # Run it on the computer that built libmpv, right after: the text stack is taken in the versions installed there. On Windows
 # in the same MSYS2 shell as build-libmpv.sh.
+# Archives and patches lie beside a folder for the system, so that the folders of several systems can be laid over each other
+# and every archive is there once. scripts/pack-library-sources makes one file of it.
 set -euo pipefail
 out=${1:?usage: library-sources <folder>}
 mkdir -p "$out"
@@ -12,16 +14,32 @@ cd "$(dirname "$0")/.."
 
 case "$(uname -s)" in
     Darwin)
-        system=mac work=mac/.build/libmpv
+        system=mac name=mac-arm64 work=mac/.build/libmpv
         manifest=$work/prefix/share/segno/BundledLibraries.txt patches=(ffmpeg mpv) script=mac/scripts/build-libmpv ;;
     MINGW* | MSYS*)
-        system=windows work=windows/.build/libmpv patches=(ffmpeg mpv mpv-windows) script=windows/scripts/build-libmpv.sh
-        [[ ${MSYSTEM:-} == CLANGARM64 ]] && work+=-arm64
+        system=windows name=windows-x64 work=windows/.build/libmpv patches=(ffmpeg mpv mpv-windows) script=windows/scripts/build-libmpv.sh
+        [[ ${MSYSTEM:-} == CLANGARM64 ]] && name=windows-arm64 work+=-arm64
         manifest=$work/dist/BundledLibraries.txt ;;
     *) echo "Segno for Linux brings no libraries along." >&2; exit 1 ;;
 esac
 [[ -f $manifest ]] || { echo "Build libmpv first: $script" >&2; exit 1; }
 
+mkdir -p "$out/archives" "$out/$name"
+sums=$out/$name/archives.sha256
+: >"$sums"
+rm -rf "$out/$name"/{homebrew,msys2,not-included.txt}
+sha256() { if [[ $system == mac ]]; then shasum -a 256 "$@"; else sha256sum --text "$@"; fi; }
+
+# archive <file> [name]: puts it beside the others.
+archive() {
+    local file=${2:-$(basename "$1")}
+    [[ ! -e $out/archives/$file ]] || cmp "$1" "$out/archives/$file"
+    cp "$1" "$out/archives/$file"
+    (cd "$out" && sha256 "archives/$file") >>"$sums"
+}
+
+work_folder=$(mktemp -d)
+trap 'rm -rf "$work_folder"' EXIT
 fetch() { curl --fail --silent --show-error --location --retry 3 --output "$2" "$1"; }
 
 # From the formula that Homebrew keeps with what it installed: the address and the checksum of exactly that version.
@@ -30,31 +48,60 @@ homebrew() {
     formula=$(brew --prefix "$1")/.brew/$1.rb
     url=$(sed -n 's/^  url "\([^"]*\)".*/\1/p' "$formula" | head -1)
     sum=$(sed -n 's/^  sha256 "\([^"]*\)".*/\1/p' "$formula" | head -1)
-    file=$out/$(basename "$url")
-    fetch "$url" "$file"
-    echo "$sum  $file" | shasum -a 256 --check --quiet
-    cp "$formula" "$out/"
+    file=$(basename "$url")
+    fetch "$url" "$work_folder/$file"
+    echo "$sum  $work_folder/$file" | shasum -a 256 --check --quiet
+    # Some are named after the version alone.
+    archive "$work_folder/$file" "$([[ $file == v[0-9]* ]] && echo "$1-${file#v}" || echo "$file")"
+    mkdir -p "$out/$name/homebrew"
+    cp "$formula" "$out/$name/homebrew/"
 }
 
 # MSYS2 publishes a source package for each version: the original source, its patches and its recipe.
-msys2() {
+# This prints its name with the version, such as mingw-w64-zlib-1.4-3.
+msys2_source() {
     local package version base
-    package=$(pacman -Qq "$MINGW_PACKAGE_PREFIX-$1")
-    version=$(pacman -Q "$package" | cut -d' ' -f2)
-    base=$(sed -n '/^%BASE%$/{n;p;}' "/var/lib/pacman/local/$package-$version/desc")
-    local file=$base-$version.src.tar.zst
+    package=$(pacman -Qq "$MINGW_PACKAGE_PREFIX-$1") || return
+    version=$(pacman -Q "$package" | cut -d' ' -f2) || return
+    base=$(sed -n '/^%BASE%$/{n;p;}' "/var/lib/pacman/local/$package-$version/desc") || return
+    [[ -n $version && -n $base ]] || { echo "Which source is $package from?" >&2; return 1; }
+    echo "$base-$version"
+}
+msys2_address() { echo "https://repo.msys2.org/mingw/sources/$1.src.tar.zst"; }
+
+msys2() {
+    local source folder file
+    source=$(msys2_source "$1")
+    folder=$out/$name/msys2/$source
     # Several packages can come from one source.
-    [[ -f $out/$file ]] || fetch "https://repo.msys2.org/mingw/sources/$file" "$out/$file"
+    [[ ! -e $folder ]] || return 0
+    fetch "$(msys2_address "$source")" "$work_folder/source.tar.zst"
+    mkdir -p "$folder"
+    bsdtar -xf "$work_folder/source.tar.zst" --strip-components 1 -C "$folder"
+    for file in "$folder"/*.tar.* "$folder"/*.tgz; do
+        [[ $file != *.sig && $file != *.asc && -f $file ]] || continue
+        archive "$file"
+        rm "$file"
+    done
 }
 
-# Every library that the build wrote into its list, also those with other licences: what is linked into libmpv is part of it.
-# One that is not known here stops the script.
+# What the compiler puts into every program that it builds. Their licences ask for no source: GCC's have the runtime library
+# exception, LLVM's the LLVM exception, and winpthreads is under the MIT and BSD licences.
+runtime() {
+    local source
+    source=$(msys2_source "$1")
+    echo "${library%% |*}: $(msys2_address "$source")" >>"$out/$name/not-included.txt"
+}
+
+# Every library that the build wrote into its list, also those with other licences: the LGPL
+# of mpv and FFmpeg asks for everything that is linked into the same file, so that it can be linked again.
+# Only the compiler's own are left out. One that is not known here stops the script.
 while IFS= read -r library; do
     case "$system $library" in
         *' mpv '* | *' FFmpeg '* | *' libass '* | *' libplacebo '*)
-            read -r _ name version _ <<<"$system $library"
-            name=$(tr '[:upper:]' '[:lower:]' <<<"$name")
-            cp "$work/downloads/$name-$version".tar.* "$out/" ;;
+            read -r _ project version _ <<<"$system $library"
+            project=$(tr '[:upper:]' '[:lower:]' <<<"$project")
+            archive "$(echo "$work/downloads/$project-$version".tar.*)" ;;
         'mac libunibreak '*) homebrew libunibreak ;;
         'mac HarfBuzz '*) homebrew harfbuzz ;;
         'mac FriBidi '*) homebrew fribidi ;;
@@ -75,10 +122,13 @@ while IFS= read -r library; do
         'windows Brotli '*) msys2 brotli ;;
         'windows bzip2 '*) msys2 bzip2 ;;
         'windows zlib '*) msys2 zlib ;;
-        'windows libstdc++, '*) msys2 gcc ;;
-        'windows libc++, '*) msys2 libc++ ;;
-        'windows libunwind '*) msys2 libunwind ;;
-        'windows compiler-rt '*) msys2 compiler-rt ;;
+        'windows libstdc++, '*) runtime gcc ;;
+        'windows libc++, '*) runtime libc++ ;;
+        'windows libunwind '*) runtime libunwind ;;
+        'windows compiler-rt '*) runtime compiler-rt ;;
+        'windows libwinpthread-1.dll '*)
+            package=$(pacman -Qqo "$MINGW_PREFIX/bin/libwinpthread-1.dll")
+            runtime "${package#"$MINGW_PACKAGE_PREFIX-"}" ;;
         'windows '*.dll' '*)
             package=$(pacman -Qqo "$MINGW_PREFIX/bin/${library%% *}")
             msys2 "${package#"$MINGW_PACKAGE_PREFIX-"}" ;;
@@ -90,11 +140,29 @@ for folder in "${patches[@]}"; do
     mkdir -p "$out/patches"
     cp -R "patches/$folder" "$out/patches/"
 done
-cp "$script" "$manifest" "$out/"
-cat >"$out/README.txt" <<END
-The source code of libmpv in Segno for $([[ $system == mac ]] && echo Mac || echo Windows) and of every library in it, as they were built for this release.
-BundledLibraries.txt lists all libraries. $(basename "$script") builds libmpv from the archives with the files in patches/, and
-holds every option; it belongs in a copy of the app's own source, at $script.
+cp "$script" "$manifest" "$out/$name/"
+cat >"$out/README.txt" <<'END'
+The source code of libmpv in Segno for Windows and Segno for Mac, and of the libraries in it, as they were built for this release.
+
+archives   the source of each library, once for all systems. HarfBuzz and Graphite2 come without their tests ("-without-tests"),
+           the others exactly as their projects publish them
+patches    the changes to mpv and FFmpeg
+mac-arm64, windows-x64, windows-arm64   what belongs to one system:
+  BundledLibraries.txt   all libraries, with their versions and licences
+  archives.sha256        the archives it is made of, with their checksums
+  build-libmpv           builds libmpv with the patches and holds every option. It belongs in a copy of the app's own source, at
+                         mac/scripts/build-libmpv or windows/scripts/build-libmpv.sh
+  homebrew, msys2        the recipes, and on Windows the changes, with which Homebrew and MSYS2 built the other libraries. A recipe
+                         of MSYS2 (PKGBUILD) looks for the archive beside it
+  not-included.txt       only for Windows: what is left out, and where it is
+
+To build Graphite2 without its tests, add -DBUILD_TESTING=OFF to cmake. HarfBuzz needs -Dtests=disabled -Dbenchmark=disabled.
+The recipes expect the archives of both under the name and with the checksum that their projects publish. For these two, change the
+name and the checksum in the recipe, or get the original from the address in it.
+
+Left out are the runtime libraries that the compiler puts into every program: those of GCC (GPL with the runtime library
+exception), of LLVM (Apache 2.0 with the LLVM exception) and winpthreads (MIT and BSD). Their licences don't ask for the source.
+
 The app loads libmpv as a file of its own, so a libmpv that you built can take its place.
 END
-ls "$out"
+(cd "$out" && find . -type f | sort)

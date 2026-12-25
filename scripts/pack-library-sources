@@ -1,0 +1,40 @@
+#!/bin/bash
+# Packs what scripts/library-sources collected, on all systems into one folder, for a release:
+#   scripts/pack-library-sources <folder> <file.tar.gz>
+# Checks every archive first. HarfBuzz and Graphite2 are packed without their tests, which are nine tenths of them.
+set -euo pipefail
+folder=$(cd "${1:?usage: pack-library-sources <folder> <file.tar.gz>}" && pwd)
+file=${2:?usage: pack-library-sources <folder> <file.tar.gz>}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+check() { (cd "$folder" && for list in */archives.sha256; do sha256 --check "$list"; done) >/dev/null; }
+
+# Without the name of whoever packs it.
+nobody=(--owner=0 --group=0 --numeric-owner)
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+check
+
+# without <library> <folder>...: packs its archives again without these folders.
+without() {
+    local library=$1 archive name old new list
+    shift
+    for archive in "$folder/archives/$library"-[0-9]*; do
+        name=$(basename "$archive" | sed 's/\.tar\..*$//; s/\.tgz$//')
+        tar -xf "$archive" -C "$work"
+        (cd "$work/$name" && ls -d "$@" >/dev/null && rm -r "$@")
+        tar "${nobody[@]}" -cf - -C "$work" "$name" | xz -9e >"$folder/archives/$name-without-tests.tar.xz"
+        old=archives/$(basename "$archive") new=archives/$name-without-tests.tar.xz
+        rm "$archive"
+        for list in "$folder"/*/archives.sha256; do
+            grep -q "  $old\$" "$list" || continue
+            { grep -v "  $old\$" "$list"; (cd "$folder" && sha256 --text "$new"); } >"$work/list"
+            cat "$work/list" >"$list"
+        done
+    done
+}
+without harfbuzz test perf
+without graphite2 tests site
+check
+
+tar "${nobody[@]}" -czf "$file" -C "$(dirname "$folder")" "$(basename "$folder")"

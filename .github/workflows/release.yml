@@ -81,7 +81,7 @@ jobs:
       - uses: ./.github/actions/windows
       - run: windows\scripts\build-release.ps1
       - shell: msys2 {0}
-        run: scripts/library-sources library-sources/windows-${{ matrix.arch }}
+        run: scripts/library-sources library-sources
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows-${{ matrix.arch }}
@@ -111,7 +111,7 @@ jobs:
       - run: mac/scripts/package
         env:
           SEGNO_SIGNING_IDENTITY: '-' # ad hoc
-      - run: scripts/library-sources library-sources/mac-arm64
+      - run: scripts/library-sources library-sources
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-mac-arm64
@@ -150,7 +150,7 @@ jobs:
           path: segno-library-sources-${{ needs.version.outputs.version }}
           merge-multiple: true
       - run: |
-          tar -cf "files/segno-library-sources-$VERSION.tar" "segno-library-sources-$VERSION"
+          scripts/pack-library-sources "segno-library-sources-$VERSION" "files/segno-library-sources-$VERSION.tar.gz"
           cd files
           sha256sum -- * >SHA256SUMS
           cat SHA256SUMS
