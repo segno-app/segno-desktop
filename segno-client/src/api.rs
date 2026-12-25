@@ -1,11 +1,15 @@
 //! The objects of Segno's contract that the core reads, as Segno sends them. Unknown members are ignored and an
 //! unknown enum value has a harmless reading (§2.6).
+//!
+//! With the feature `serialize`, what an app gets to see can be written again, under the same names. It is no copy of
+//! Segno's answer: what the core does not read is missing, and an unknown value has become its harmless reading.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum QueueState {
     Playing,
@@ -17,6 +21,7 @@ pub enum QueueState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Repeat {
     All,
@@ -28,6 +33,7 @@ pub enum Repeat {
 
 /// What a device is, for its icon (§7.9.17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Phone,
@@ -43,6 +49,7 @@ pub enum Kind {
 
 /// §7.9.3.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct LiveView {
     pub queue: Option<Queue>,
@@ -82,6 +89,7 @@ pub fn players<D>(
 
 /// §7.1.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Queue {
     pub id: String,
@@ -115,6 +123,7 @@ pub struct Queue {
 
 /// The current song's display block.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Now {
     pub song_id: String,
@@ -138,6 +147,7 @@ pub struct Now {
 
 /// A picture at Segno. The same picture always has the same id (§6.5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Cover {
     pub id: String,
     /// A playlist's picture that Segno drew, with a transparent ground.
@@ -147,6 +157,7 @@ pub struct Cover {
 
 /// `lease_id` is there only for the device that holds the lease.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
     pub lease_id: Option<String>,
@@ -159,12 +170,14 @@ pub struct Lease {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PlayedBy {
     pub device_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub device_id: String,
@@ -181,6 +194,7 @@ pub struct Device {
 
 /// Where Play goes now. Without a device it is whoever presses Play.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PlayTarget {
     pub device_id: Option<String>,
@@ -188,6 +202,7 @@ pub struct PlayTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum LastPlayerState {
     Playing,
@@ -198,6 +213,7 @@ pub enum LastPlayerState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct LastPlayer {
     pub device_id: String,
@@ -210,6 +226,7 @@ pub struct LastPlayer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct EndOfQueue {
     pub station_id: String,
@@ -250,6 +267,14 @@ impl<'de> Deserialize<'de> for Time {
     }
 }
 
+#[cfg(feature = "serialize")]
+impl serde::Serialize for Time {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let time = i64::try_from(self.0).ok().and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+        time.ok_or_else(|| serde::ser::Error::custom("not a time"))?.serialize(serializer)
+    }
+}
+
 /// `GET /queues/{id}?include=songs` (§7.2). A missing song is not in `songs`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct QueueWithSongs {
@@ -267,6 +292,7 @@ pub struct Songs {
 
 /// §4.5.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Song {
     pub id: String,
@@ -296,11 +322,13 @@ pub struct Song {
 
 /// The original.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct File {
     pub suffix: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReplayGain {
     pub track_gain_db: Option<f64>,
@@ -364,6 +392,7 @@ pub struct Playback {
 
 /// A piece of an artist credit. With an id it is a link.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Credit {
     pub text: String,
@@ -371,6 +400,7 @@ pub struct Credit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Date {
     pub year: i32,
     pub month: Option<u8>,
@@ -378,6 +408,7 @@ pub struct Date {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Disc {
     pub disc: u32,
@@ -388,6 +419,7 @@ pub struct Disc {
 
 /// How far an album was heard since it was last started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub enum Progress {
     Playing,
@@ -399,6 +431,7 @@ pub enum Progress {
 
 /// A device that wrote something, as it was called then.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Writer {
     pub device_id: String,
@@ -410,6 +443,7 @@ pub struct Writer {
 
 /// Where the user left an album (§8).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct ResumePoint {
     pub target_id: String,
@@ -424,6 +458,7 @@ pub struct ResumePoint {
 
 /// Which edition of an album this is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Edition {
     pub title: Option<String>,
     pub year: Option<i32>,
@@ -431,6 +466,7 @@ pub struct Edition {
 
 /// An artist an album belongs to. The name is not always spelled as in the credit.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct AlbumArtist {
     pub id: String,
     #[serde(default)]
@@ -439,6 +475,7 @@ pub struct AlbumArtist {
 
 /// §4.5. In lists only what `Album::FIELDS` names is filled in.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
     pub id: String,
@@ -501,6 +538,7 @@ impl Album {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Artist {
     pub id: String,
@@ -530,6 +568,7 @@ pub struct Artist {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Owner {
     pub id: String,
     #[serde(default)]
@@ -537,6 +576,7 @@ pub struct Owner {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
     pub id: String,
@@ -576,8 +616,17 @@ impl<'de> Deserialize<'de> for Rgb {
     }
 }
 
+#[cfg(feature = "serialize")]
+impl serde::Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(r, g, b) = self;
+        serializer.collect_str(&format_args!("#{r:02x}{g:02x}{b:02x}"))
+    }
+}
+
 /// The colours of a cover, as Segno worked them out (§6.7).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Palette {
     /// For fills.
@@ -589,8 +638,87 @@ pub struct Palette {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Glow {
     pub color: Rgb,
     /// Multiplies the app's own opacities.
     pub strength: f64,
+}
+
+#[cfg(all(test, feature = "serialize"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde::{Serialize, de::DeserializeOwned};
+    use serde_json::{Value, json};
+
+    /// Written again, it is what Segno sent.
+    fn same<T: DeserializeOwned + Serialize>(sent: &Value) {
+        let read: T = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), *sent);
+    }
+
+    fn palette() -> Value {
+        json!({ "raw": "#0a1b2c", "text": "#ffffff", "onAccent": "#000000",
+            "backdrop": { "color": "#102030", "strength": 0.5 } })
+    }
+
+    #[test]
+    fn the_live_view_is_written_as_it_was_read() {
+        let time = "2026-12-22T04:00:00.123Z";
+        same::<LiveView>(&json!({
+            "queue": { "id": "q_1", "name": "", "items": ["a", "b"], "albumIds": ["x", null], "currentIndex": 0,
+                "positionMs": 5, "positionMsAt": 6, "state": "playing", "finished": false, "shuffle": true,
+                "repeat": "all", "station": null, "playlistId": null,
+                "now": { "songId": "a", "title": "A", "artistName": "B", "artistId": null, "year": 1998, "albumId": "x",
+                    "albumName": "X", "cover": { "id": "c", "generated": false }, "durationMs": 200_000,
+                    "albumRating": 4, "songRating": 0 },
+                "version": 7, "playedAt": time, "playedBy": { "deviceId": "d" },
+                "lease": { "leaseId": null, "deviceId": "d", "deviceName": "Pixel", "renewMs": 30_000,
+                    "grantedAt": time, "expiresAt": time } },
+            "devices": [{ "deviceId": "d", "deviceName": "Pixel", "appName": "Segno", "kind": "phone", "online": true,
+                "isHolder": true, "canPlay": true }],
+            "playTarget": { "deviceId": "d", "deviceName": "Pixel" },
+            "lastPlayer": { "deviceId": "d", "deviceName": "Pixel", "kind": "phone", "online": true, "state": "dropped" },
+            "endOfQueue": { "stationId": "liked", "name": "Liked" },
+            "nowPlayingAlbumId": "x"
+        }));
+    }
+
+    #[test]
+    fn songs_and_albums_are_written_as_they_were_read() {
+        let time = "2026-12-22T04:00:00Z";
+        let cover = json!({ "id": "c", "generated": true });
+        same::<Song>(&json!({ "id": "a", "title": "A", "albumId": "x", "albumName": "X", "artistName": "B",
+            "albumArtistName": "B", "credit": [{ "text": "B", "artistId": "ar" }], "track": 1, "disc": 2,
+            "discSubtitle": null, "year": 1998, "durationMs": 200_000, "cover": cover,
+            "replayGain": { "trackGainDb": -6.5, "trackPeak": 1.0, "albumGainDb": null, "albumPeak": null },
+            "file": { "suffix": "flac" } }));
+        same::<Album>(&json!({ "id": "x", "name": "X", "letter": "X", "artistName": "B", "credit": [],
+            "artists": [{ "id": "ar", "name": "B" }], "isCompilation": false, "year": 1998,
+            "releaseDate": { "year": 1998, "month": 5, "day": null }, "originalReleaseDate": null,
+            "releaseTypes": ["ep"], "genres": ["Trip-Hop"], "recordLabel": null, "catalogNumber": null,
+            "edition": { "title": "Deluxe", "year": null }, "media": null, "audioFormat": "flac", "songCount": 1,
+            "durationMs": 1, "discs": [{ "disc": 1, "title": null, "durationMs": 1 }], "cover": cover,
+            "accent": palette(), "createdAt": time, "userRating": 5, "playCount": 3, "lastListenedAt": null,
+            "lastStartedAt": time, "progress": "unfinished",
+            "resume": { "targetId": "x", "songId": "a", "index": 0, "positionMs": 1, "songDurationMs": 2,
+                "updatedAt": time, "updatedBy": { "deviceId": "d", "deviceName": "Pixel", "kind": null } },
+            "appearsOn": false }));
+        same::<Artist>(
+            &json!({ "id": "ar", "name": "The B", "sortName": "B", "letter": "B", "genres": [], "albumCount": 1,
+            "releaseCount": 1, "songCount": 1, "cover": null, "accent": null, "meanRating": 4.5, "playCount": 3,
+            "lastPlayedAt": time }),
+        );
+        same::<Playlist>(
+            &json!({ "id": "p", "name": "P", "comment": null, "songCount": 1, "durationMs": 1, "cover": null,
+            "accent": null, "owner": { "id": "u", "name": "alice" }, "readOnly": true, "version": 2, "updatedAt": time,
+            "mosaic": [cover] }),
+        );
+    }
+
+    #[test]
+    fn a_time_that_cannot_be_written_is_an_error() {
+        assert!(serde_json::to_value(Time(u64::MAX)).is_err());
+    }
 }

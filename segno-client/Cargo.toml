@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What an app gets to see of Segno can be written as JSON, for an app that hands it on: docs/architecture.md, section 8.
+serialize = []
+
 [dependencies]
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

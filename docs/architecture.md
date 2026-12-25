@@ -468,6 +468,12 @@ updates.next().await                        // the next Update
 - Everything that crosses is a plain struct or enum of numbers, text and lists. No type of tokio, the network library or
   libmpv appears. Reads are the one thing besides commands and updates: they answer with plain data too, and binding
   generators can carry them over.
+- **As JSON**, for an app that hands the data on, such as to a web page: with the cargo feature `serialize`, the live view,
+  songs, albums, artists, playlists, DJs and the pages can be written, under the names of the contract. It is no copy of
+  Segno's answer: what the core does not read is missing, and a value it does not know has become its harmless reading.
+  What the core makes itself (search results, the start of a list, earlier queues) has its own fields, written in the same way.
+  Commands, their answers and what `Update` adds to the live view (the place, `Here`, the facts) are left out: the contract has no
+  names for them, or no app needs them.
 - `Live` says where a control acts. Whether Next leads anywhere follows from the queue, its modes and `next_station`.
 - **Notices** are kinds with their data (`DidNotRespond { device }`), not sentences. The app has the words.
 - `Player`, `Secrets` and `Clock` are traits (REQ-LIB-03). The core brings a ready `Clock`. The network needs no trait:

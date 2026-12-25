@@ -214,6 +214,7 @@ impl Section {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct AlbumPage {
     pub album: Arc<Album>,
     #[serde(default)]
@@ -221,6 +222,7 @@ pub struct AlbumPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct ArtistPage {
     pub artist: Arc<Artist>,
     /// The oldest first, `appears_on` last.
@@ -229,6 +231,7 @@ pub struct ArtistPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct PlaylistPage {
     pub playlist: Arc<Playlist>,
     #[serde(default)]
@@ -237,6 +240,7 @@ pub struct PlaylistPage {
 
 /// The beginning of a long list, to show until the whole is there.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Start<T> {
     pub items: Vec<Arc<T>>,
     /// Of the whole list. `None`: Segno does not say.
@@ -245,6 +249,7 @@ pub struct Start<T> {
 
 /// The best match of every kind comes first.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Found {
     pub artists: Vec<Arc<Artist>>,
     pub albums: Vec<Arc<Album>>,
@@ -256,6 +261,7 @@ pub struct Found {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 pub struct Totals {
     pub artists: usize,
     pub albums: usize,
@@ -264,6 +270,7 @@ pub struct Totals {
 
 /// What a search is to find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize), serde(rename_all = "lowercase"))]
 pub enum FoundKind {
     Artists,
     Albums,
@@ -272,6 +279,7 @@ pub enum FoundKind {
 
 /// A DJ, in Segno's words (§10.1).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Station {
     pub id: String,
@@ -290,7 +298,8 @@ pub struct Station {
 
 /// An earlier queue (REQ-QUE-05), under the title every app gives it (§7.9.15).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "Summary")]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
+#[serde(from = "Summary", rename_all = "camelCase")]
 pub struct EarlierQueue {
     pub id: String,
     pub title: String,
@@ -313,6 +322,7 @@ pub struct EarlierQueue {
 
 /// Songs of one album that follow each other in a queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize), serde(rename_all = "camelCase"))]
 pub struct QueuedAlbum {
     /// A song alone has its own title.
     pub title: String,
@@ -974,6 +984,23 @@ mod tests {
         let mut whole = serde_json::json!({ "id": "al" });
         whole.as_object_mut().unwrap().extend(json.as_object().unwrap().clone());
         Arc::new(serde_json::from_value(whole).unwrap())
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn what_the_core_makes_itself_is_written_in_the_same_way() {
+        let found = Found { best: Some(FoundKind::Albums), ..Found::default() };
+        let expected = serde_json::json!({ "artists": [], "albums": [], "songs": [],
+            "total": { "artists": 0, "albums": 0, "songs": 0 }, "best": "albums" });
+        assert_eq!(serde_json::to_value(found).unwrap(), expected);
+
+        let queue = serde_json::json!({ "id": "q", "name": "Q", "itemCount": 2, "playedAt": "2026-12-22T04:00:00Z",
+            "runs": [{ "albumId": "x", "albumName": "X", "artistName": "B", "start": 0, "count": 2 }] });
+        let queue: EarlierQueue = serde_json::from_value(queue).unwrap();
+        let expected = serde_json::json!({ "id": "q", "title": "X", "artistName": "B", "cover": null, "songCount": 2,
+            "playedAt": "2026-12-22T04:00:00Z", "playedBy": null, "resume": 0, "done": 0, "finished": false,
+            "albums": [{ "title": "X", "artistName": "B", "cover": null, "songCount": 2 }] });
+        assert_eq!(serde_json::to_value(queue).unwrap(), expected);
     }
 
     /// REQ-SES-09
