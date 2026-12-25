@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use segno_client::player::{Command, Event, Item, Media, Player, StartId, Stream};
+use segno_client::player::{Command, Event, Item, Media, Player, StartId, Stream, Why};
 use segno_player_mpv::{MpvPlayer, Output};
 
 const MB: usize = 1 << 20;
@@ -95,12 +95,12 @@ fn songs_that_are_over_leave_the_memory() {
     let _files = (long.media.clone(), short.media.clone());
     let before = in_use();
 
-    player.send(Command::Load { current: long, next: None, at_ms: 0, fades_in: false });
+    player.send(Command::Load { current: long, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
     place_of(1, 2_000);
     let with_long = in_use() - before;
     assert!(with_long > 35 * MB, "read ahead: {} MB", with_long / MB);
 
-    player.send(Command::Load { current: short, next: None, at_ms: 0, fades_in: false });
+    player.send(Command::Load { current: short, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
     place_of(2, 6_000);
     let left = in_use().saturating_sub(before);
     // The player itself and the short song take up to 17 MB (ARM64), however often songs change.

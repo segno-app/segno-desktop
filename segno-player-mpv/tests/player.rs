@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use segno_client::player::{Command, Event, Item, Media, Player, Reason, StartId, Stream};
+use segno_client::player::{Command, Event, Item, Media, Player, Reason, StartId, Stream, Why};
 use segno_player_mpv::{MpvPlayer, Output};
 
 const RATE: usize = 44_100;
@@ -302,7 +302,13 @@ fn no_sample_is_missing_between_songs() {
     let [one, two, three] = parts;
     let (gate, bytes) = (Gate::default(), two.len());
     let two = gate.hold(item(2, two), bytes);
-    run.send(Command::Load { current: item(1, one), next: Some(two), at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, one),
+        next: Some(two),
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     assert_eq!(run.next(), Event::Advanced { from: S(1), to: S(2) });
     run.send(Command::SetNext(Some(item(3, three))));
@@ -327,7 +333,13 @@ fn no_sample_is_missing_between_songs() {
 fn the_silence_leaves_the_song_as_it_is() {
     let run = Run::new(|path| Output::File { path, rate: RATE as u32, silence: true, keeps: false });
     let tone = tone(RATE);
-    run.send(Command::Load { current: item(1, flac(&tone)), next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, flac(&tone)),
+        next: None,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     let mut last = 0;
     let end = run.events.iter().find(|event| {
         if let Event::Place { ms, .. } = event {
@@ -350,7 +362,7 @@ fn the_silence_fits_every_song() {
     for (channels, samples) in [("1", RATE), ("6", RATE), ("2", RATE / 5), ("2", RATE * 3 / 20)] {
         let run = Run::new(|path| Output::File { path, rate: RATE as u32, silence: true, keeps: false });
         let song = item(1, flac_with(channels, &tone[..samples]));
-        run.send(Command::Load { current: song, next: None, at_ms: 0, fades_in: false });
+        run.send(Command::Load { current: song, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
         while run.next() != Event::Ended(S(1)) {}
         let played = run.samples();
         assert_eq!(played.len(), samples + RATE / 20, "{channels} channels, {samples} samples");
@@ -368,7 +380,13 @@ fn the_end_of_a_song_is_not_cut_off_by_the_next() {
     let song = |start| Item { gain_db: -(start as f64), ..item(start, flac(&tone(RATE))) };
     // Made before the music begins: on a busy computer that can take longer than a song.
     let [first, second, third, fourth] = [1, 2, 3, 4].map(song);
-    run.send(Command::Load { current: first, next: Some(second), at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: first,
+        next: Some(second),
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     let began = Instant::now();
     loop {
@@ -385,7 +403,13 @@ fn the_end_of_a_song_is_not_cut_off_by_the_next() {
 
 /// Two songs of a second in real time. Gives the time when the first one is heard to its end.
 fn two_songs(run: &Run, next: Option<Item>) -> Instant {
-    run.send(Command::Load { current: item(1, flac(&tone(RATE))), next, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, flac(&tone(RATE))),
+        next,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     Instant::now() + Duration::from_secs(1)
 }
@@ -461,6 +485,7 @@ fn songs_shorter_than_the_tail_are_all_told_and_played() {
             next: Some(short(2)),
             at_ms: 0,
             fades_in: false,
+            why: Why::Pressed,
         });
         let mut told = vec![];
         loop {
@@ -474,7 +499,13 @@ fn songs_shorter_than_the_tail_are_all_told_and_played() {
                 Event::Ended(start) => {
                     told.push(start.0 + 1);
                     let next = (start.0 < 5).then(|| short(start.0 + 2));
-                    run.send(Command::Load { current: short(start.0 + 1), next, at_ms: 0, fades_in: false });
+                    run.send(Command::Load {
+                        current: short(start.0 + 1),
+                        next,
+                        at_ms: 0,
+                        fades_in: false,
+                        why: Why::Pressed,
+                    });
                 }
                 event @ Event::Failed { .. } => panic!("{event:?} after {told:?}"),
                 _ => {}
@@ -538,7 +569,13 @@ fn joins_exactly(name: &str, song: &[u8], rate: usize, filling: usize) {
         let run = Run::new(|path| Output::File { path, rate: rate as u32, silence: false, keeps: false });
         let gate = Gate::default();
         let second = gate.hold(song(2, sized), song_bytes);
-        run.send(Command::Load { current: song(1, sized), next: Some(second), at_ms, fades_in: false });
+        run.send(Command::Load {
+            current: song(1, sized),
+            next: Some(second),
+            at_ms,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         loop {
             match run.next() {
                 Event::Advanced { to, .. } if to == S(2) => run.send(Command::SetNext(Some(song(3, sized)))),
@@ -593,7 +630,13 @@ fn songs_with_a_cover_join_exactly() {
     ] {
         let run = Run::into_file();
         let (first, second) = (item(1, song.to_vec()), item(2, song.to_vec()));
-        run.send(Command::Load { current: first, next: Some(second), at_ms: 0, fades_in: false });
+        run.send(Command::Load {
+            current: first,
+            next: Some(second),
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         while run.next() != Event::Ended(S(2)) {}
         let samples = run.samples().len();
         assert!((2 * LENGTH..=2 * (LENGTH + filling)).contains(&samples), "{name}: {samples} samples");
@@ -609,7 +652,13 @@ fn a_new_gain_holds_for_all_of_the_next_song() {
     let second =
         |start, factor: f64| Item { gain_db: 20.0 * factor.log10(), ..item(start, flac(&tone[RATE..])) };
     let first = item(1, flac(&tone[..RATE]));
-    run.send(Command::Load { current: first, next: Some(second(2, 0.5)), at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: first,
+        next: Some(second(2, 0.5)),
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     run.send(Command::SetNext(Some(second(3, 0.25))));
     let mut gains = vec![];
     loop {
@@ -640,6 +689,7 @@ fn the_gain_holds_from_the_first_sample_to_the_last() {
         next: Some(half),
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     while run.next() != Event::Ended(S(2)) {}
     let played = run.samples();
@@ -651,7 +701,13 @@ fn the_gain_holds_from_the_first_sample_to_the_last() {
 fn starts_and_seeks_to_the_place() {
     let tone = tone(3 * RATE);
     let run = Run::into_file();
-    run.send(Command::Load { current: item(1, flac(&tone)), next: None, at_ms: 1_500, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, flac(&tone)),
+        next: None,
+        at_ms: 1_500,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     while run.next() != Event::Ended(S(1)) {}
     let (played, place) = (run.samples(), RATE * 3 / 2);
     let early = early(played.len(), tone.len() - place);
@@ -659,7 +715,13 @@ fn starts_and_seeks_to_the_place() {
 
     // In real time. The seek comes before the song is open.
     let run = Run::new(|_| Output::Silent);
-    run.send(Command::Load { current: item(1, flac(&tone)), next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, flac(&tone)),
+        next: None,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     run.send(Command::Seek { ms: 2_000 });
     let places = run.events.iter().filter_map(|event| match event {
         Event::Place { ms, .. } => Some(ms),
@@ -675,7 +737,13 @@ fn a_song_comes_up_from_silence() {
     let tone = tone(4 * RATE);
     let run = Run::into_file();
     let [one, two] = [&tone[..3 * RATE], &tone[3 * RATE..]].map(flac);
-    run.send(Command::Load { current: item(1, one), next: Some(item(2, two)), at_ms: 1_500, fades_in: true });
+    run.send(Command::Load {
+        current: item(1, one),
+        next: Some(item(2, two)),
+        at_ms: 1_500,
+        fades_in: true,
+        why: Why::Pressed,
+    });
     while run.next() != Event::Ended(S(2)) {}
     let (played, expected) = (run.samples(), &tone[RATE * 3 / 2..]);
     let early = early(played.len(), expected.len());
@@ -694,7 +762,13 @@ fn another_next_song_takes_the_place_of_the_first() {
     let [one, wrong, right] = [&tone[..4 * RATE], &tone[..RATE], &tone[4 * RATE..]].map(flac);
     let (gate, bytes) = (Gate::default(), one.len());
     let one = gate.hold(item(1, one), bytes);
-    run.send(Command::Load { current: one, next: Some(item(2, wrong)), at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: one,
+        next: Some(item(2, wrong)),
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     run.send(Command::SetNext(Some(item(3, right))));
     loop {
         match run.next() {
@@ -714,7 +788,13 @@ fn a_broken_stream_is_told_with_its_place() {
     let half = file.len() / 2;
     let run = Run::new(|_| Output::Silent);
     let broken = broken_item(1, file, half, Then::Fail);
-    run.send(Command::Load { current: broken, next: Some(item(2, flac(&tone))), at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: broken,
+        next: Some(item(2, flac(&tone))),
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     let Event::Failed { start, ms, reason } = run.next() else { panic!("it goes on") };
     assert_eq!((start, reason), (S(1), Reason::Broken));
@@ -735,6 +815,7 @@ fn a_song_that_could_not_be_read_ahead_still_plays_to_its_end() {
         next: Some(next),
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     assert_eq!(run.next(), Event::Advanced { from: S(1), to: S(2) });
@@ -798,11 +879,12 @@ fn next_does_not_open_the_song_again() {
         next: Some(ahead),
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     wait_until(|| opened.load(Ordering::SeqCst) == 1);
     let (pressed, again) = named(3, &file, file.len(), Then::End);
-    run.send(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
     assert_eq!(run.next(), Event::Sounding(S(3)));
     assert_eq!(run.next(), Event::Ended(S(3)));
     assert_eq!((opened.load(Ordering::SeqCst), again.load(Ordering::SeqCst)), (1, 0));
@@ -823,11 +905,23 @@ fn next_to_another_format_opens_the_song_again() {
         let run = Run::new(|_| Output::Silent);
         let (ahead, opened) = of(2, after);
         let playing = before_next(flac(&tone(20 * RATE)), before);
-        run.send(Command::Load { current: playing, next: Some(ahead), at_ms: 0, fades_in: false });
+        run.send(Command::Load {
+            current: playing,
+            next: Some(ahead),
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         assert_eq!(run.next(), Event::Sounding(S(1)));
         wait_until(|| opened.load(Ordering::SeqCst) == 1);
         let (pressed, again) = of(3, after);
-        run.send(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false });
+        run.send(Command::Load {
+            current: pressed,
+            next: None,
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         assert_eq!(run.next(), Event::Sounding(S(3)));
         assert_eq!(again.load(Ordering::SeqCst), opens, "FLAC before: {before}, after: {after}");
     }
@@ -848,7 +942,13 @@ fn songs_of_two_formats_join_exactly() {
         };
         let run = Run::into_file();
         let ((first, _), (second, opened)) = (make(1, is_flac_first), make(2, !is_flac_first));
-        run.send(Command::Load { current: first, next: Some(second), at_ms: 0, fades_in: false });
+        run.send(Command::Load {
+            current: first,
+            next: Some(second),
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         while run.next() != Event::Ended(S(2)) {}
         assert_eq!(opened.load(Ordering::SeqCst), 1, "FLAC first: {is_flac_first}");
         let samples = run.samples();
@@ -869,13 +969,14 @@ fn next_does_not_take_a_broken_song() {
         next: Some(ahead),
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     wait_until(|| opened.load(Ordering::SeqCst) == 1);
     // Until it is read up to the break.
     std::thread::sleep(Duration::from_millis(500));
     let (pressed, again) = named(3, &file, file.len(), Then::End);
-    run.send(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
     assert_eq!(run.next(), Event::Sounding(S(3)));
     assert_eq!(run.next(), Event::Ended(S(3)));
     assert_eq!(again.load(Ordering::SeqCst), 1);
@@ -884,7 +985,13 @@ fn next_does_not_take_a_broken_song() {
 #[test]
 fn what_is_no_sound_is_unplayable() {
     let run = Run::into_file();
-    run.send(Command::Load { current: item(1, vec![7; 50_000]), next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, vec![7; 50_000]),
+        next: None,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Failed { start: S(1), ms: 0, reason: Reason::Unplayable });
 }
 
@@ -899,15 +1006,23 @@ fn a_hanging_stream_holds_nothing_up() {
         next: None,
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     std::thread::sleep(Duration::from_millis(200));
-    run.send(Command::Load { current: item(2, file.clone()), next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(2, file.clone()),
+        next: None,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(2)));
     run.send(Command::Load {
         current: broken_item(3, file, 100, Then::Hang),
         next: None,
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     std::thread::sleep(Duration::from_millis(200));
     drop(run);
@@ -926,6 +1041,7 @@ fn a_seek_past_a_break_plays_to_the_end() {
         next,
         at_ms: 0,
         fades_in: false,
+        why: Why::Pressed,
     });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     // Long enough for the read ahead to come to the break.
@@ -938,7 +1054,13 @@ fn a_seek_past_a_break_plays_to_the_end() {
 fn stop_is_silent_and_says_nothing() {
     let run = Run::new(|_| Output::Silent);
     run.send(Command::Volume { level: 0.5, muted: true });
-    run.send(Command::Load { current: item(1, flac(&tone(RATE))), next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load {
+        current: item(1, flac(&tone(RATE))),
+        next: None,
+        at_ms: 0,
+        fades_in: false,
+        why: Why::Pressed,
+    });
     assert_eq!(run.next(), Event::Sounding(S(1)));
     run.send(Command::Stop);
     std::thread::sleep(Duration::from_millis(100));
@@ -952,7 +1074,13 @@ fn a_next_song_at_the_very_end_is_not_lost() {
     let song = flac(&tone(RATE / 2));
     for round in 0..100 {
         let run = Run::into_file();
-        run.send(Command::Load { current: item(1, song.clone()), next: None, at_ms: 0, fades_in: false });
+        run.send(Command::Load {
+            current: item(1, song.clone()),
+            next: None,
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         assert_eq!(run.next(), Event::Sounding(S(1)));
         std::thread::sleep(Duration::from_micros(round * 100));
         run.send(Command::SetNext(Some(item(2, song.clone()))));
@@ -1005,7 +1133,7 @@ fn a_slow_seek_does_not_tell_the_old_place() {
     let song = Memory { bytes: Arc::new(bytes), until, then: Then::End, sized: true };
     let run = Run::new(|_| Output::Silent);
     let current = Item { start: S(1), media: Arc::new(Slow { song, rate }), gain_db: 0.0 };
-    run.send(Command::Load { current, next: None, at_ms: 0, fades_in: false });
+    run.send(Command::Load { current, next: None, at_ms: 0, fades_in: false, why: Why::Pressed });
     while run.next() != Event::Sounding(S(1)) {}
     std::thread::sleep(Duration::from_millis(1_300));
     run.send(Command::Seek { ms: 15_000 });

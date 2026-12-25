@@ -68,7 +68,7 @@ repeated and overtaking answers.
 | REQ-PLY-02 | C | **A pause is never lost.** It ends the lease. If its write fails, it is sent again until Segno has it or grants a new lease. | T |
 | REQ-PLY-03 | C | **No press overtakes a pause.** Play, Next, Seek, a picked song or a transfer right after Pause waits until Segno has the pause, for a limited time. | T |
 | REQ-PLY-04 | C | **Two devices never play at once because of this app.** A start from another device is confirmed only when sound starts. If Segno does not confirm this computer as the player in time, it stops. | T, S |
-| REQ-PLY-05 | C | A start that fails is reported to Segno with its reason, and the other device plays on. | T, S |
+| REQ-PLY-05 | C | A start that fails is reported to Segno with its reason. After Play On, the other device plays on. | T, S |
 | REQ-PLY-06 | C | A `stop` from Segno ends playback at once, but only if it is meant for the lease held here. `lease_lost` does the same. | T |
 | REQ-PLY-07 | C | During a short outage the music plays on, and the next write takes the old lease up again (§7.9.4). | T, S |
 | REQ-PLY-08 | C | After an outage, Segno learns which song plays here. The song that plays here wins over an older place at Segno. | T |
@@ -79,6 +79,7 @@ repeated and overtaking answers.
 | REQ-PLY-13 | C | A press while a song is still starting counts: the app ends in the state asked for last, never silent but shown as playing, and never playing without heartbeats. | T |
 | REQ-PLY-14 | C | Previous restarts the song when it has played for more than 3 s, or is the first one; otherwise it goes to the song before. A queue that ran to its end takes neither Previous nor a seek (§7.7). Next is offered only where Segno takes it: a song follows, the queue repeats, or a DJ plays. | T |
 | REQ-PLY-15 | C | Songs that are gone from the library stay in the queue's list but are skipped. When none is left to play, the app says so. | T |
+| REQ-PLY-16 | C | A player that is busy with something else can refuse a start. Segno hears `cannot_play`, no message is shown here, and after Play On the other device plays on. After any other start from elsewhere the queue is paused. | T |
 
 ## 5. Sound
 

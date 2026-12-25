@@ -564,8 +564,8 @@ impl Driver {
             }),
         };
         self.sound(match sound {
-            Sound::Load { current, next, at_ms, fades_in } => {
-                Command::Load { current: item(current), next: next.map(item), at_ms, fades_in }
+            Sound::Load { current, next, at_ms, fades_in, why } => {
+                Command::Load { current: item(current), next: next.map(item), at_ms, fades_in, why }
             }
             Sound::SetNext(next) => Command::SetNext(next.map(item)),
             Sound::Seek { ms } => Command::Seek { ms },

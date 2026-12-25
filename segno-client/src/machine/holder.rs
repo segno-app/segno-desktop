@@ -12,7 +12,7 @@ use super::{
 use crate::{
     api::{Action, Lease, LiveView, Queue, QueueCommand, QueueWithSongs, Time},
     http::Code,
-    player::{self, StartId},
+    player::{self, StartId, Why},
 };
 
 /// An own start without sound is given up after this time.
@@ -159,6 +159,7 @@ pub enum Sound {
         next: Option<Cue>,
         at_ms: u64,
         fades_in: bool,
+        why: Why,
     },
     SetNext(Option<Cue>),
     Seek {
@@ -263,6 +264,7 @@ struct Starting {
     grant: Grant,
     /// `None` for an own press.
     routed: Option<Routed>,
+    why: Why,
     begin: Begin,
     /// No sound after this moment.
     deadline: Steady,
@@ -337,6 +339,8 @@ struct Playing {
     played_at: Option<Time>,
     /// `None` until the start is confirmed.
     told: Option<Told>,
+    /// Every load has it until then.
+    why: Why,
     /// The confirmation of a takeover is not checked against a version.
     unchecked: bool,
     /// A routed start has to be confirmed by then.
@@ -680,7 +684,7 @@ impl Holder {
             if leaving.flying.is_some() && leaving.grant.lease_id == grant.lease_id)
         .then_some(now);
         let begin = place.map_or(Begin::Queue, Begin::With);
-        self.begin(now, grant, None, begin, after(now, START_MS), out);
+        self.begin(now, grant, (None, Why::Pressed), begin, after(now, START_MS), out);
     }
 
     /// Nobody wants this lease any more. It is given back, unless something newer goes on here.
@@ -711,7 +715,7 @@ impl Holder {
         &mut self,
         now: Steady,
         grant: Grant,
-        routed: Option<Routed>,
+        (routed, why): (Option<Routed>, Why),
         begin: Begin,
         deadline: Steady,
         out: &mut Effects,
@@ -729,6 +733,7 @@ impl Holder {
         let starting = Starting {
             grant,
             routed,
+            why,
             begin,
             deadline,
             step: Err(call),
@@ -742,7 +747,7 @@ impl Holder {
 
     /// `queue.command` (§7.9.8). `sent` is Segno's time when it left.
     pub fn command(&mut self, now: Steady, command: QueueCommand, sent: Option<Time>, out: &mut Effects) {
-        let QueueCommand { command_id: id, queue_id, action, args, lease, playback, expires_at, .. } =
+        let QueueCommand { command_id: id, queue_id, action, args, lease, playback, from, expires_at } =
             command;
         match action {
             Action::Stop => return self.stopped(now, &queue_id, args.lease_id.as_deref(), sent, out),
@@ -820,10 +825,16 @@ impl Holder {
             (Action::Play | Action::Takeover, _) => Begin::Queue,
             _ => return,
         };
-        let routed = Routed { command: id, takeover: action == Action::Takeover };
+        let takeover = action == Action::Takeover;
+        let why = match from {
+            Some(sender) if self.is_own(&sender.device_id) => Why::Pressed,
+            from if takeover => Why::PlayOn { from },
+            from => Why::Asked { from },
+        };
+        let routed = Routed { command: id, takeover };
         let left_ms = left_ms.min(ROUTED_START_MS).saturating_sub(MARGIN_MS);
         self.overtook = None;
-        self.begin(now, grant, Some(routed), begin, after(now, left_ms), out);
+        self.begin(now, grant, (Some(routed), why), begin, after(now, left_ms), out);
     }
 
     /// Whether a command is about a lease known here, or brings its own.
@@ -947,6 +958,13 @@ impl Holder {
             }
             _ => return false,
         };
+        // Whoever started it, now somebody here wants to hear it.
+        match &mut self.state {
+            _ if what == Do::Pause => {}
+            State::Starting(starting) => starting.why = Why::Pressed,
+            State::Playing(playing) => playing.why = Why::Pressed,
+            State::Leaving(_) | State::Following => {}
+        }
         self.act(now, Deed { what, command: None }, out);
         true
     }
@@ -1106,7 +1124,11 @@ impl Holder {
         playing.gain = current.gain;
         playing.prepared = vec![(next, following.as_ref().map(Cue::prepared))];
         let next = following;
-        out.extend([Effect::Sound(Sound::Load { current, next, at_ms, fades_in: false }), Effect::ShowPlace]);
+        let why = if playing.told.is_none() { playing.why.clone() } else { Why::GoesOn };
+        out.extend([
+            Effect::Sound(Sound::Load { current, next, at_ms, fades_in: false, why }),
+            Effect::ShowPlace,
+        ]);
     }
 
     /// Tells the player what comes next when that changed. What it has read ahead is not thrown away for nothing.
@@ -1208,7 +1230,7 @@ impl Holder {
     // ---- The player
 
     pub fn heard(&mut self, now: Steady, event: &player::Event, out: &mut Effects) {
-        use player::Event::{Advanced, Ended, Failed, NextIs, Place as At, Sounding, Waiting};
+        use player::Event::{Advanced, Busy, Ended, Failed, NextIs, Place as At, Sounding, Waiting};
         match *event {
             Sounding(start) => self.sounding(now, start, out),
             At { start, ms } => {
@@ -1256,6 +1278,17 @@ impl Holder {
                     self.over(now, out);
                 }
             }
+            // Nobody here is told: they hear what the player is busy with (REQ-PLY-16).
+            Busy(start) => match &mut self.state {
+                State::Starting(starting) if starting.step.as_ref().is_ok_and(|it| it.start == start) => {
+                    self.give_up(now, "cannot_play", None, out);
+                }
+                State::Playing(playing) if playing.start == start => {
+                    playing.place.running = false;
+                    self.fall_silent(now, "cannot_play", out);
+                }
+                _ => {}
+            },
             Failed { start, ms, reason } => {
                 if reason == player::Reason::Unplayable && self.skip(now, start, ms, out) {
                     return;
@@ -1378,7 +1411,7 @@ impl Holder {
             _ => return,
         }
         let State::Starting(starting) = std::mem::take(&mut self.state) else { return };
-        let Starting { grant, routed, deadline, step, kept, confirm, failed, .. } = *starting;
+        let Starting { grant, routed, why, deadline, step, kept, confirm, failed, .. } = *starting;
         let Ok(loaded) = step else { return };
         let Loaded { list, version, played_at, index, ms, next, cause, gain, .. } = loaded;
         let song_id = list.song_id(index).unwrap_or_default().to_owned();
@@ -1399,6 +1432,7 @@ impl Holder {
             version,
             played_at,
             told: None,
+            why,
             unchecked,
             deadline,
             start_command: command.clone(),
@@ -1563,6 +1597,7 @@ impl Holder {
         if starting.routed.is_none() {
             starting.deadline = starting.deadline.max(after(now, START_MS / 2));
         }
+        let why = starting.why.clone();
         let duration = list.duration_ms(index);
         let ms = if duration > 0 { ms.min(duration.saturating_sub(END_MS)) } else { ms };
         let following = list.following(index);
@@ -1574,7 +1609,7 @@ impl Holder {
         // Only where the music goes on after silence. A song from its beginning sounds as it is (REQ-SND-02).
         let fades_in = cause == Cause::Resume && ms > 0 && !takes_over;
         out.extend([
-            Effect::Sound(Sound::Load { current, next: next_cue, at_ms: ms, fades_in }),
+            Effect::Sound(Sound::Load { current, next: next_cue, at_ms: ms, fades_in, why }),
             Effect::ShowPlace,
         ]);
     }
@@ -2275,6 +2310,7 @@ fn refusal(what: &Do) -> Option<Notice> {
 mod tests {
     use super::*;
     use crate::{
+        api::Sender,
         machine::list::tests::answer,
         player::{Event as Heard, Reason},
     };
@@ -2425,6 +2461,21 @@ mod tests {
         fn fails(&mut self, reason: Reason) {
             let failed = Heard::Failed { start: self.start(), ms: 0, reason };
             self.holder.heard(self.now, &failed, &mut self.out);
+        }
+
+        /// Why the last load starts, and forgets it.
+        fn why(&mut self) -> Option<Why> {
+            let why = self.out.iter().rev().find_map(|effect| match effect {
+                Effect::Sound(Sound::Load { why, .. }) => Some(why.clone()),
+                _ => None,
+            });
+            self.out.clear();
+            why
+        }
+
+        fn is_busy(&mut self) {
+            self.out.clear();
+            self.holder.heard(self.now, &Heard::Busy(self.start()), &mut self.out);
         }
 
         fn is_silenced(&self) -> bool {
@@ -3673,6 +3724,145 @@ mod tests {
                 assert_eq!(write.command, Some(("c_9".into(), Some("song_unavailable"))));
             }
         }
+    }
+
+    fn sent_by(action: &str, from: serde_json::Value) -> QueueCommand {
+        let args = serde_json::json!({ "index": 1, "currentIndex": 1, "positionMs": 0 });
+        QueueCommand { from: serde_json::from_value(from).unwrap(), ..command(action, Some("ls_2"), args) }
+    }
+
+    fn phone() -> Option<Sender> {
+        Some(Sender { device_id: "phone".into(), device_name: "Pixel".into() })
+    }
+
+    /// REQ-PLY-16: the player decides by it whether it gives way.
+    #[test]
+    fn the_player_hears_why_a_song_starts() {
+        let mut run = Run::new();
+        run.holder.granted(run.now, grant("ls_1"), None, &mut run.out);
+        run.read(Ok(with_songs(queue(1, 1, none()))));
+        assert_eq!(run.why(), Some(Why::Pressed));
+
+        let from_phone = || serde_json::json!({ "deviceId": "phone", "deviceName": "Pixel" });
+        let nobody = || serde_json::json!(null);
+        // One that is not whole does not cost the command.
+        let half = || serde_json::json!({ "deviceName": "Pixel" });
+        let half_sender = Some(Sender { device_id: String::new(), device_name: "Pixel".into() });
+        let cases = [
+            ("takeover", from_phone(), Why::PlayOn { from: phone() }),
+            ("takeover", half(), Why::PlayOn { from: half_sender }),
+            ("play", from_phone(), Why::Asked { from: phone() }),
+            ("load", from_phone(), Why::Asked { from: phone() }),
+            ("switch", from_phone(), Why::Asked { from: phone() }),
+            ("switch", nobody(), Why::Asked { from: None }),
+            ("play", serde_json::json!({ "deviceId": "me" }), Why::Pressed),
+            ("takeover", serde_json::json!({ "deviceId": "me" }), Why::Pressed),
+        ];
+        for (action, from, why) in cases {
+            let mut run = Run::new();
+            run.command(sent_by(action, from));
+            run.read(Ok(with_songs(queue(1, 4, none()))));
+            assert_eq!(run.why(), Some(why), "{action}");
+        }
+    }
+
+    /// The player may refuse any load until Segno knows that this computer plays.
+    #[test]
+    fn a_start_keeps_its_reason_until_it_is_confirmed() {
+        let begin = || {
+            let mut run = Run::new();
+            run.command(sent_by("play", serde_json::json!({ "deviceId": "phone", "deviceName": "Pixel" })));
+            run.read(Ok(with_songs(queue(1, 4, none()))));
+            run
+        };
+        let asked = Some(Why::Asked { from: phone() });
+        // Before it sounds, and after.
+        let mut run = begin();
+        run.fails(Reason::Unplayable);
+        assert_eq!(run.why(), asked);
+        let mut run = begin();
+        run.sounds();
+        run.written(Err(WriteFailure::NoAnswer));
+        run.fails(Reason::Unplayable);
+        assert_eq!(run.why(), asked);
+
+        let mut run = begin();
+        run.sounds();
+        run.written(Ok(queue(1, 5, none())));
+        run.fails(Reason::Unplayable);
+        assert_eq!(run.why(), Some(Why::GoesOn));
+        run.press(Press::Next);
+        assert_eq!(run.why(), Some(Why::GoesOn));
+    }
+
+    #[test]
+    fn a_press_here_makes_the_start_one_of_this_computer() {
+        let play = || sent_by("play", serde_json::json!({ "deviceId": "phone", "deviceName": "Pixel" }));
+        let answer = || Ok(with_songs(queue(1, 4, none())));
+        let mut run = Run::new();
+        run.command(play());
+        run.press(Press::Next);
+        run.read(answer());
+        assert_eq!(run.why(), Some(Why::Pressed), "while the queue is read");
+
+        let mut run = Run::new();
+        run.command(play());
+        run.read(answer());
+        run.press(Press::Next);
+        assert_eq!(run.why(), Some(Why::Pressed), "while it loads");
+
+        let mut run = Run::new();
+        run.command(play());
+        run.read(answer());
+        run.sounds();
+        run.written(Err(WriteFailure::NoAnswer));
+        run.press(Press::Next);
+        assert_eq!(run.why(), Some(Why::Pressed), "while Segno is told");
+
+        // A Next from the phone is none of this computer.
+        let mut run = Run::new();
+        run.command(play());
+        run.command(QueueCommand { command_id: "c_10".into(), ..command("next", None, none()) });
+        run.read(answer());
+        assert_eq!(run.why(), Some(Why::Asked { from: phone() }));
+    }
+
+    /// REQ-PLY-16: whoever sent it hears that this computer cannot play. Here nobody is told, and no other song is tried.
+    #[test]
+    fn a_busy_player_refuses_a_start() {
+        let is_told = |run: &Run| run.out.iter().any(|effect| matches!(effect, Effect::Notify(_)));
+        for action in ["takeover", "play"] {
+            for sounded in [false, true] {
+                let what = format!("{action}, sounded: {sounded}");
+                let mut run = Run::new();
+                run.command(sent_by(action, serde_json::json!({ "deviceId": "phone" })));
+                run.read(Ok(with_songs(queue(1, 4, none()))));
+                if sounded {
+                    run.sounds();
+                    run.written(Err(WriteFailure::NoAnswer));
+                }
+                run.is_busy();
+                let write = run.write();
+                assert_eq!(write.command, Some(("c_9".into(), Some("cannot_play"))), "{what}");
+                assert!(matches!(write.body, Body::Heartbeat { .. }), "{what}: a pause would confirm it");
+                assert!(!is_told(&run) && run.loaded().is_none() && !run.holder.plays(), "{what}");
+            }
+        }
+
+        let mut run = Run::new();
+        run.holder.granted(run.now, grant("ls_1"), None, &mut run.out);
+        run.read(Ok(with_songs(queue(1, 1, none()))));
+        run.is_busy();
+        assert!(matches!(run.write().body, Body::Paused(Some(Place { index: 1, .. }))), "{:?}", run.out);
+        assert!(!is_told(&run) && !run.holder.plays());
+
+        let mut run = Run::playing(1);
+        run.press(Press::Next);
+        run.is_busy();
+        assert!(!is_told(&run) && run.loaded().is_none() && !run.holder.plays(), "{:?}", run.out);
+        let paused =
+            matches!(run.write().body, Body::Track { place: Place { index: 2, .. }, playing: false, .. });
+        assert!(paused, "{:?}", run.out);
     }
 
     #[test]

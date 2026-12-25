@@ -524,7 +524,7 @@ impl Engine {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Load { current, next, at_ms, fades_in } => {
+            Command::Load { current, next, at_ms, fades_in, .. } => {
                 self.finish_fade();
                 if !self.go_on(&current, next.as_ref(), at_ms, fades_in) {
                     self.load(&current, next, at_ms, fades_in);
@@ -999,7 +999,7 @@ fn text(value: &str) -> CString {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
-    use segno_client::player::{Media, StartId, Stream};
+    use segno_client::player::{Media, StartId, Stream, Why};
     use std::{
         io,
         process::{Command as Process, Stdio},
@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     fn load(start: u64, next: Option<u64>, at_ms: u64, fades_in: bool) -> Command {
-        Command::Load { current: item(start), next: next.map(item), at_ms, fades_in }
+        Command::Load { current: item(start), next: next.map(item), at_ms, fades_in, why: Why::Pressed }
     }
 
     /// REQ-SND-08.
@@ -1182,6 +1182,7 @@ mod tests {
                 next: None,
                 at_ms: 9_000,
                 fades_in: false,
+                why: Why::Pressed,
             });
             turn_until(engine, sounds);
             engine.command(Command::FadeOut);
@@ -1205,7 +1206,13 @@ mod tests {
             let id = pause(&mut engine);
             let next = Memory(bytes.clone(), Some("b".into()), Arc::default());
             let next = Some(Item { start: StartId(3), media: Arc::new(next), gain_db: 0.0 });
-            engine.command(Command::Load { current: song(2, "a", -3.0), next, at_ms, fades_in: true });
+            engine.command(Command::Load {
+                current: song(2, "a", -3.0),
+                next,
+                at_ms,
+                fades_in: true,
+                why: Why::Pressed,
+            });
             is_ready(&engine);
             assert_eq!(opened.load(Ordering::Relaxed), 0, "{at_ms}: not loaded again");
             assert_eq!(engine.mpv.number("playlist/0/id"), Some(id), "the same one");
@@ -1225,7 +1232,13 @@ mod tests {
         for (what, name, gain_db, at_ms) in others {
             let id = pause(&mut engine);
             let current = song(2, name, gain_db);
-            engine.command(Command::Load { current, next: None, at_ms, fades_in: at_ms > 0 });
+            engine.command(Command::Load {
+                current,
+                next: None,
+                at_ms,
+                fades_in: at_ms > 0,
+                why: Why::Pressed,
+            });
             is_ready(&engine);
             turn_until(&mut engine, sounds);
             assert_ne!(engine.mpv.number("playlist/0/id"), Some(id), "{what}");
@@ -1260,7 +1273,7 @@ mod tests {
         let media = Arc::new(Memory(sine(20), Some("breaks".to_owned()), opened.clone()));
         let load = |start, at_ms| {
             let current = Item { start: StartId(start), media: media.clone(), gain_db: 0.0 };
-            Command::Load { current, next: None, at_ms, fades_in: false }
+            Command::Load { current, next: None, at_ms, fades_in: false, why: Why::Pressed }
         };
         engine.command(load(1, 3_000));
         turn_until(&mut engine, sounds);
@@ -1287,7 +1300,13 @@ mod tests {
                 Item { start: StartId(start), media: Arc::new(media), gain_db: 0.0 }
             };
             let next = Some(song(start + 1, "b", &second));
-            Command::Load { current: song(start, "a", &first), next, at_ms, fades_in: at_ms > 0 }
+            Command::Load {
+                current: song(start, "a", &first),
+                next,
+                at_ms,
+                fades_in: at_ms > 0,
+                why: Why::Pressed,
+            }
         };
         engine.command(load(1, 0));
         turn_until(&mut engine, |engine| sounds(engine) && second.load(Ordering::Relaxed) == 1);
@@ -1434,7 +1453,13 @@ mod tests {
     #[test]
     fn a_seek_in_the_tail_does_not_bring_a_withdrawn_song_back() {
         let (mut engine, _told, _keep) = engine();
-        engine.command(Command::Load { current: item(1), next: Some(item(2)), at_ms: 0, fades_in: false });
+        engine.command(Command::Load {
+            current: item(1),
+            next: Some(item(2)),
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         let second = engine.next.as_ref().unwrap().id;
         while !engine.current.as_ref().unwrap().sounding {
             let happened = engine.mpv.wait(Duration::from_secs(1));
@@ -1537,7 +1562,13 @@ mod tests {
         let media = Held(Memory(first, Some("one".into()), Arc::default()), go_on.clone());
         let playing = Item { start: StartId(1), media: Arc::new(media), gain_db: 0.0 };
         let (ahead, opened) = song(2, &second, "two", 0.0);
-        engine.command(Command::Load { current: playing, next: Some(ahead), at_ms: 0, fades_in: false });
+        engine.command(Command::Load {
+            current: playing,
+            next: Some(ahead),
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         turn_until(&mut engine, sounds);
         // Some of it is played.
         turn_until(&mut engine, |_| std::fs::metadata(&file).is_ok_and(|file| file.len() > 0));
@@ -1545,7 +1576,13 @@ mod tests {
         go_on.store(true, Ordering::Relaxed);
         turn_until(&mut engine, |_| opened.load(Ordering::Relaxed) == 1);
         let (pressed, again) = song(3, &second, "two", -6.0);
-        engine.command(Command::Load { current: pressed, next: None, at_ms: 0, fades_in: false });
+        engine.command(Command::Load {
+            current: pressed,
+            next: None,
+            at_ms: 0,
+            fades_in: false,
+            why: Why::Pressed,
+        });
         engine.mpv.command(&["set", "pause", "no"]);
         turn_until(&mut engine, |engine| engine.current.is_none());
         assert_eq!(again.load(Ordering::Relaxed), 0, "it was read ahead");

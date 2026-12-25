@@ -371,11 +371,12 @@ write is made from the difference.
 trait Player {
     fn send(&self, command: Command);   // never blocks
 }
-enum Command { Load { current: Item, next: Option<Item>, at_ms, fades_in }, SetNext(Option<Item>), Seek { ms }, Stop,
-               FadeOut, Volume { level, muted } }
+enum Command { Load { current: Item, next: Option<Item>, at_ms, fades_in, why: Why }, SetNext(Option<Item>),
+               Seek { ms }, Stop, FadeOut, Volume { level, muted } }
+enum Why { Pressed, PlayOn { from }, Asked { from }, GoesOn }
 struct Item { start: StartId, media: Arc<dyn Media>, gain_db: f64 }
 enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Option<StartId>), Advanced { from, to },
-             Ended(StartId), Failed { start, ms, reason } }
+             Ended(StartId), Failed { start, ms, reason }, Busy(StartId) }
 ```
 
 - `segno-player-mpv` runs libmpv on one thread of its own and turns its events into the list above. All knowledge of
@@ -413,8 +414,14 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
   thread all count as `Failed`: the grant ends through `Leaving`, with a notice. Reading a stream has a time limit. **A song
   or place that is still loading** gets 10 s, like a first start, and its time stands still until it is heard. After that the
   notice says that the song did not start, not that there is no sound output.
-- The scripted player of the random runs (`segno-client/tests/random`) can start late, never start, fail, or end at any
-  chosen moment.
+- **A player that also plays other things can refuse a start** (REQ-PLY-16). `Load` says why the song starts: somebody pressed
+  it here, another device moved the music here, another device or Segno started something, or this computer is the player
+  already. A start keeps its reason, also for the songs after a damaged one, until Segno has confirmed it; a press here in
+  between (not Pause) makes it one of this computer. `Busy` in place of `Sounding` refuses a start from elsewhere with
+  `cannot_play`, also when Segno has yet to confirm it, and pauses any other. It is no fault, so there is no notice, and no
+  other song is tried. `segno-player-mpv` plays nothing else and ignores the reason.
+- The scripted player of the random runs (`segno-client/tests/random`) can start late, never start, fail, be busy, or end at
+  any chosen moment.
 
 ## 7. Library, covers and files
 

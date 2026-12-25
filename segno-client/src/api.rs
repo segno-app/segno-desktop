@@ -349,8 +349,16 @@ pub struct QueueCommand {
     pub lease: Option<Lease>,
     pub playback: Option<Playback>,
     /// The device it was pressed on. `None` for what Segno does by itself: the station after the end of a queue.
-    pub from: Option<serde::de::IgnoredAny>,
+    pub from: Option<Sender>,
     pub expires_at: Option<Time>,
+}
+
+/// The device a command comes from. One that is not whole must not cost the command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sender {
+    pub device_id: String,
+    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

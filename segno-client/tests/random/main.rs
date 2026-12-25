@@ -581,8 +581,10 @@ impl World {
             computer.song = None;
             let ms = computer.ms;
             let reason = if self.random.chance(2) { Reason::Broken } else { Reason::Unplayable };
+            let is_busy = self.random.chance(25);
             let failed = player::Event::Failed { start, ms, reason };
-            return self.tell(device, Event::Player(failed));
+            let said = if is_busy { player::Event::Busy(start) } else { failed };
+            return self.tell(device, Event::Player(said));
         }
         computer.sounds = true;
         let round = computer.round;

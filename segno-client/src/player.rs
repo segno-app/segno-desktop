@@ -2,6 +2,8 @@
 
 use std::{io, sync::Arc, time::Duration};
 
+use crate::api::Sender;
+
 /// How long the sound takes to go down on Pause and to come up on Resume (REQ-SND-08).
 pub const FADE: Duration = Duration::from_millis(150);
 
@@ -24,6 +26,7 @@ pub enum Command {
         at_ms: u64,
         /// It comes up from silence within `FADE`.
         fades_in: bool,
+        why: Why,
     },
     /// Replaces the song after the current one. Answered with `Event::NextIs`.
     SetNext(Option<Item>),
@@ -39,6 +42,19 @@ pub enum Command {
         level: f64,
         muted: bool,
     },
+}
+
+/// Why a song starts. A player that also plays other things decides by it whether it gives way (REQ-PLY-16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// Somebody pressed it on this computer.
+    Pressed,
+    /// Another device chose this computer as the output.
+    PlayOn { from: Option<Sender> },
+    /// Another device started something that plays here. `None`: Segno did it by itself, such as the DJ.
+    Asked { from: Option<Sender> },
+    /// This computer is the player already: Next, a jump, a skipped song.
+    GoesOn,
 }
 
 #[derive(Clone)]
@@ -65,6 +81,8 @@ pub enum Event {
     Ended(StartId),
     /// It stopped at this place. The player is empty now.
     Failed { start: StartId, ms: u64, reason: Reason },
+    /// It is busy with something else and does not give way. This comes in place of `Sounding`, and the player is empty now.
+    Busy(StartId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
