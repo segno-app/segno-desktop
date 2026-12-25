@@ -214,53 +214,20 @@ impl Context {
         self.load(Load::Songs { ids, name: Some(name) }, 0, 0);
     }
 
-    /// Appends, or plays next. The songs of an album or a playlist have to be read first.
-    pub fn enqueue(self: &Rc<Self>, thing: &Thing, next: bool) {
-        let edit = move |songs| Press::Edit(if next { Edit::PlayNext(songs) } else { Edit::Append(songs) });
-        let (context, songs) = (self.clone(), self.songs_of(thing));
-        glib::spawn_future_local(async move {
-            match songs.await {
-                Some(songs) => context.press(edit(songs)),
-                None => context.say("Segno did not answer"),
-            }
-        });
+    /// Appends, or plays next.
+    pub fn enqueue(&self, thing: &Thing, next: bool) {
+        let songs = songs_of(thing);
+        self.press(Press::Edit(if next { Edit::PlayNext(songs) } else { Edit::Append(songs) }));
     }
 
     /// Into the gap the user dropped it at.
-    pub fn insert(self: &Rc<Self>, things: &[Thing], place: Place) {
+    pub fn insert(&self, things: &[Thing], place: Place) {
         let songs = match things {
-            [thing] => Some(self.songs_of(thing)),
-            _ => None,
+            [thing] => songs_of(thing),
+            // Only songs are dragged together.
+            _ => Songs::Ids(things.iter().map(|thing| thing.id().to_owned()).collect()),
         };
-        let ids = Songs::Ids(things.iter().map(|thing| thing.id().to_owned()).collect());
-        let context = self.clone();
-        glib::spawn_future_local(async move {
-            let songs = match songs {
-                Some(songs) => songs.await,
-                None => Some(ids),
-            };
-            match songs {
-                Some(songs) => context.press(Press::Edit(Edit::Insert { songs, place })),
-                None => context.say("Segno did not answer"),
-            }
-        });
-    }
-
-    /// What goes into the queue for a thing.
-    pub fn songs_of(&self, thing: &Thing) -> impl Future<Output = Option<Songs>> + use<> {
-        let library = self.library().clone();
-        let thing = thing.clone();
-        async move {
-            let ids = |songs: &[Arc<Song>]| Songs::Ids(songs.iter().map(|song| song.id.clone()).collect());
-            Some(match thing {
-                Thing::Album(album) => ids(&library.album(&album.id).await.ok()?.songs),
-                Thing::Playlist(playlist) => ids(&library.playlist(&playlist.id).await.ok()?.songs),
-                Thing::Artist(artist) => {
-                    Songs::Artist { id: artist.id.clone(), order: ArtistOrder::Discography, shuffle: false }
-                }
-                Thing::Song(song) => Songs::Ids(vec![song.id.clone()]),
-            })
-        }
+        self.press(Press::Edit(Edit::Insert { songs, place }));
     }
 
     // The DJ.
@@ -413,5 +380,17 @@ impl Context {
         let (level, muted) = self.state.volume();
         let from = if muted { 0.0 } else { level };
         self.client.volume((from + by).clamp(0.0, 1.0), false);
+    }
+}
+
+/// What goes into the queue for a thing. The core reads the songs, and keeps the order of what is added (REQ-CON-13).
+fn songs_of(thing: &Thing) -> Songs {
+    match thing {
+        Thing::Album(album) => Songs::Album(album.id.clone()),
+        Thing::Playlist(playlist) => Songs::Playlist(playlist.id.clone()),
+        Thing::Artist(artist) => {
+            Songs::Artist { id: artist.id.clone(), order: ArtistOrder::Discography, shuffle: false }
+        }
+        Thing::Song(song) => Songs::Ids(vec![song.id.clone()]),
     }
 }
