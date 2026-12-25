@@ -6,7 +6,7 @@ struct ConnectionPage: View {
   let music: Music
 
   var body: some View {
-    if let reason = Words.unreachable(music.connection) {
+    if let reason = Words.unreachable(music.connection, music.versions) {
       ContentUnavailableView {
         Label("Can’t Connect to Server", systemImage: "wifi.exclamationmark")
       } description: {

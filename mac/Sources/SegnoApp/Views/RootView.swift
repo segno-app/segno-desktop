@@ -13,14 +13,17 @@ struct RootView: View {
       case .waiting: ProgressView()
       case .signIn: SignInPage(model: model).frame(maxWidth: .infinity, maxHeight: .infinity).background { FirstGlow() }
       case .music(let music):
-        if music.isConnected {
-          LibraryView(
-            music: music, navigation: model.navigation, search: model.search, queueColumn: model.queueColumn,
-            nowPlaying: model.nowPlaying)
-        } else {
-          ConnectionPage(model: model, music: music)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background { FirstGlow() }
+        Group {
+          if music.isConnected {
+            LibraryView(
+              music: music, navigation: model.navigation, search: model.search, queueColumn: model.queueColumn,
+              nowPlaying: model.nowPlaying)
+          } else {
+            ConnectionPage(model: model, music: music)
+              .frame(maxWidth: .infinity, maxHeight: .infinity).background { FirstGlow() }
+          }
         }
+        .modifier(SaysVersions(versions: music.versions))
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -154,6 +154,7 @@ private struct PageColumn: View {
             RoutePage(route: route).modifier(PageFrame(page: route))
           }
       }
+      .safeAreaBar(edge: .top, spacing: 0) { VersionStrip() }
       .safeAreaBar(edge: .bottom) { PlayerCapsule() }
       .scrollEdgeEffectStyle(.soft, for: .bottom)
       .opacity(isPlaying ? 0 : 1)

@@ -19,6 +19,8 @@ final class Music {
   /// Where the song is. All else here leaves it out, so that a page is not drawn again for it.
   let position: Position
   private(set) var connection = Connection.connecting
+  /// Whether this app and Segno fit together. It stays through an outage.
+  private(set) var versions = Versions.fit
   /// The library is there. It stays through an outage.
   var isConnected: Bool { connection == .online || connection == .reconnecting }
   /// Segno's name and version, for About. Nil until they are read.
@@ -110,8 +112,7 @@ final class Music {
     case .songs(let songs, let missing): follow(songs, missing: missing)
     case .volume(let level, let muted): follow(volume: level, isMuted: muted)
     case .readPageAgain: changes += 1
-    // No message for it yet.
-    case .versions: break
+    case .versions(let versions): self.versions = versions
     case .rated(let albumID, let rating):
       ratings[albumID] = rating
       // Best New and an artist's mean go by the stars.

@@ -283,6 +283,24 @@ final class MusicTests {
     #expect(try await eventually { asked.all.count == 5 })
   }
 
+  /// REQ-SES-09
+  @Test func versionsThatDoNotFitAreSaid() async throws {
+    #expect(Words.of(music.versions) == nil)
+    for (versions, error) in [(Versions.appTooOld, SignInError.AppTooOld), (.serverTooOld, .ServerTooOld)] {
+      try await say(.versions(versions: versions), .connection(connection: .wrongVersion))
+      let words = try #require(Words.of(music.versions))
+      #expect(Words.unreachable(music.connection, music.versions) == words && Words.of(signIn: error) == words)
+      // It is known, but not why this one failed.
+      for connection in [Connection.noAnswer, .serverError] {
+        #expect(Words.unreachable(connection, versions) == Words.unreachable(connection, .fit))
+      }
+    }
+    try await say(.connection(connection: .online), .connection(connection: .reconnecting))
+    #expect(music.versions == .serverTooOld)
+    try await say(.versions(versions: .fit))
+    #expect(Words.of(music.versions) == nil)
+  }
+
   /// A press that cannot be done is not lost in silence, and is said once.
   @Test func anAlbumThatCannotBeReadIsSaid() async throws {
     let failed = Update.notice(notice: .notAdded(why: .noAnswer))

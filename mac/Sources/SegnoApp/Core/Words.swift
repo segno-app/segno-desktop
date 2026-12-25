@@ -37,17 +37,30 @@ enum Words {
     case .Credentials: "The user name or password is wrong."
     case .TooManyAttempts: "Too many attempts. Try again in a few minutes."
     case .NotSegno: notSegno
-    case .AppTooOld: "This app is too old for this Segno server. Update the app."
-    case .ServerTooOld: "This Segno server is too old for this app. Update the server."
+    case .AppTooOld: appTooOld
+    case .ServerTooOld: serverTooOld
     case .NoAnswer, nil: noAnswer
     }
   }
 
-  /// Why the library is not there, or nil while it is or may come at once (REQ-SES-08).
-  static func unreachable(_ connection: Connection) -> String? {
+  private static let appTooOld = "This app is too old for your Segno server. Update this app."
+  private static let serverTooOld = "Your Segno server is too old for this app. Update Segno on your server."
+
+  /// Nil while the two fit (REQ-SES-09).
+  static func of(_ versions: Versions) -> String? {
+    switch versions {
+    case .fit: nil
+    case .appTooOld: appTooOld
+    case .serverTooOld: serverTooOld
+    }
+  }
+
+  /// Why the library is not there, or nil while it is or may come at once (REQ-SES-08, REQ-SES-09).
+  static func unreachable(_ connection: Connection, _ versions: Versions) -> String? {
     switch connection {
+    case .wrongVersion: of(versions) ?? unreachable(.serverError, versions)
     case .noAnswer: "Segno is not answering. The app keeps trying by itself."
-    case .serverError, .wrongVersion: "Segno answers with an error. The app keeps trying by itself."
+    case .serverError: "Segno answers with an error. The app keeps trying by itself."
     case .connecting, .online, .reconnecting, .signedOut: nil
     }
   }

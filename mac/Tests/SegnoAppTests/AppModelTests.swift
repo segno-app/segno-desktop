@@ -290,8 +290,10 @@ final class AppModelTests {
 
   /// REQ-SES-08
   @Test func onlyAnUnreachableSegnoIsAReason() {
-    for connection in [Connection.noAnswer, .serverError] { #expect(Words.unreachable(connection) != nil) }
-    for connection in [Connection.connecting, .online, .reconnecting] { #expect(Words.unreachable(connection) == nil) }
+    for connection in [Connection.noAnswer, .serverError] { #expect(Words.unreachable(connection, .fit) != nil) }
+    for connection in [Connection.connecting, .online, .reconnecting] {
+      #expect(Words.unreachable(connection, .appTooOld) == nil)
+    }
   }
 
   /// The sign-in page comes filled in. A test run keeps nothing.
