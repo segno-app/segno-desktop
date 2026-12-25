@@ -1,13 +1,11 @@
 using Segno.WinUI.Services;
+using Segno.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace Segno.WinUI.Controls;
-
-/// <summary>What <see cref="AlbumLine"/> shows; any of the three may be missing.</summary>
-public sealed record AlbumFacts(string? Artist, string? Year, string? Length);
 
 /// <summary>"Devin Townsend · 2021 · 39m". When it does not fit, the year goes first, then the end of the artist's name; the
 /// length always stays whole.</summary>

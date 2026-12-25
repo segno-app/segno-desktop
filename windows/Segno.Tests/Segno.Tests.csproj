@@ -17,6 +17,10 @@
     <Compile Include="..\Segno\Core\*.cs" LinkBase="Core" />
     <Compile Include="..\Segno\Services\CredentialManager.cs" Link="CredentialManager.cs" />
     <Compile Include="..\Segno\Services\Formatting.cs" Link="Formatting.cs" />
+    <Compile Include="..\Segno\Services\PlayingMark.cs" Link="PlayingMark.cs" />
+    <Compile Include="..\Segno\Glyph.cs" Link="Glyph.cs" />
+    <Compile Include="..\Segno\ViewModels\ViewModelBase.cs" Link="ViewModelBase.cs" />
+    <Compile Include="..\Segno\ViewModels\QueueList.cs" Link="QueueList.cs" />
     <Compile Include="..\.build\generated\segno_client_ffi.cs" Link="segno_client_ffi.cs" />
     <None Include="$(AppCoreDll)" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <None Include="$(AppLibmpvDist)*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />

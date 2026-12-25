@@ -134,7 +134,7 @@ public sealed class NowPlayingViewModel : ViewModelBase
         }
         else
         {
-            var parts = QueueColumnViewModel.PartsOf(queue);
+            var parts = QueueList.PartsOf(queue);
             var at = Array.FindIndex(parts, one => index < one.Start + one.Count);
             var part = parts[at];
             if (part.IsAlbum)
@@ -144,7 +144,7 @@ public sealed class NowPlayingViewModel : ViewModelBase
                 _runBlock = queue.Skip(_runStart).Take((int)part.Count).ToList();
                 RunTitle = _runBlock[0].Song?.AlbumName ?? "";
                 RunFacts = Formatting.Facts(KindOf(_runAlbumId!), Facts(_runBlock, _runBlock[0].Song?.Year));
-                fresh.AddRange(QueueColumnViewModel.Build(queue, [part]).Skip(1));
+                fresh.AddRange(QueueList.Build(queue, [part]).Skip(1));
             }
             else
             {
@@ -156,12 +156,12 @@ public sealed class NowPlayingViewModel : ViewModelBase
                 var loose = parts[first..(last + 1)];
                 _runStart = (int)loose[0].Start;
                 _runBlock = queue.Skip(_runStart).Take(loose.Sum(one => (int)one.Count)).ToList();
-                fresh.AddRange(QueueColumnViewModel.Build(queue, loose));
+                fresh.AddRange(QueueList.Build(queue, loose));
             }
         }
         // Only what changed: a new version of the same queue keeps the rows, so the list does not jump.
         RowsChanging?.Invoke();
-        QueueColumnViewModel.Merge(Rows, fresh);
+        QueueList.Merge(Rows, fresh);
         RowsChanged?.Invoke();
         BuildPlace(queue, current);
         QueueColumnViewModel.MarkCurrent(Rows, Music);
