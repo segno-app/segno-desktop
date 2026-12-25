@@ -168,6 +168,17 @@ fn read(text: &str) -> Incoming {
         target_id: String,
     }
 
+    #[derive(Deserialize)]
+    struct Library {
+        generation: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Media {
+        kind: String,
+        ids: Vec<String>,
+    }
+
     let Ok(envelope) = serde_json::from_str::<Envelope>(text) else {
         tracing::warn!("push: a frame that is no event");
         return Incoming::Heard;
@@ -190,7 +201,15 @@ fn read(text: &str) -> Incoming {
             }
             _ => Frame::Other,
         }),
-        "library.changed" => Ok(Frame::News(News::Library)),
+        // Whatever it says: pages are read again.
+        "library.changed" => {
+            let generation = serde_json::from_str(body).ok().and_then(|Library { generation }| generation);
+            Ok(Frame::News(News::Library { generation }))
+        }
+        "media.ready" => serde_json::from_str(body).map(|media| match media {
+            Media { kind, ids } if kind == "waveform" => Frame::News(News::Waveforms(ids)),
+            _ => Frame::Other,
+        }),
         "resume.updated" => serde_json::from_str::<ResumePoint>(body).map(|point| {
             Frame::News(News::Resume { album_id: point.target_id.clone(), point: Some(Box::new(point)) })
         }),

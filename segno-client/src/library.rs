@@ -27,7 +27,10 @@ use crate::{
     files::Kept as KeptFile,
     http::{Code, Error, Http},
     machine::{edit::Songs, lane::AddFailure},
+    waveforms::Waveforms,
 };
+
+pub use crate::waveforms::Waveform;
 
 /// `limits.pageSize` of the contract's examples. Segno answers a larger wish with an error, a smaller one always.
 const PAGE: usize = 500;
@@ -70,12 +73,17 @@ impl From<ReadError> for AddFailure {
     }
 }
 
+impl ReadError {
+    /// Whether the same question may be answered later.
+    pub(crate) fn is_no_answer(error: &Error) -> bool {
+        matches!(error, Error::NoAnswer(_) | Error::NotSegno | Error::Refused { code: Code::Unavailable, .. })
+    }
+}
+
 impl From<Error> for ReadError {
     fn from(error: Error) -> Self {
         match error {
-            Error::NoAnswer(_) | Error::NotSegno | Error::Refused { code: Code::Unavailable, .. } => {
-                Self::NoAnswer
-            }
+            error if Self::is_no_answer(&error) => Self::NoAnswer,
             Error::Refused { code: Code::NotFound, .. } => Self::Gone,
             error => {
                 tracing::warn!(%error, "a page cannot be read");
@@ -562,6 +570,7 @@ struct Inner {
     /// The resume points that Segno told since the last gap, `None` for a deleted one. It answers 304 for a list of
     /// albums in which only these changed (§2.7).
     points: Mutex<HashMap<String, Option<ResumePoint>>>,
+    waveforms: Waveforms,
     inputs: mpsc::UnboundedSender<Input>,
 }
 
@@ -608,6 +617,7 @@ impl Library {
             covers: Covers::new(covers),
             kept: Mutex::default(),
             points: Mutex::default(),
+            waveforms: Waveforms::new(),
             inputs,
         };
         let library = Self(Arc::new(inner));
@@ -641,6 +651,10 @@ impl Library {
             }
         }
         albums
+    }
+
+    pub(crate) fn waveforms(&self) -> &Waveforms {
+        &self.0.waveforms
     }
 
     pub(crate) fn http(&self) -> &Http {
@@ -743,6 +757,14 @@ impl Library {
             // Segno adds an artist's albums by itself.
             Songs::Artist { .. } => Vec::new(),
         })
+    }
+
+    /// How loud a song is from its beginning to its end, for a seek bar: that of the playing song and the next one, not
+    /// those of a list. Segno may still have to compute it: the reading waits for that, for as long as it takes. `None`:
+    /// Segno has none for this song.
+    pub fn waveform(&self, song_id: &str) -> Reading<Option<Waveform>> {
+        let song_id = song_id.to_owned();
+        self.read(async move |library| library.0.waveforms.read(&library.0.http, &song_id).await)
     }
 
     /// The DJs, in Segno's order (§10.1).

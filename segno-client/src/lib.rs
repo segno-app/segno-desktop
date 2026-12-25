@@ -24,3 +24,4 @@ mod ratings;
 pub mod secret;
 pub mod session;
 mod songs;
+mod waveforms;

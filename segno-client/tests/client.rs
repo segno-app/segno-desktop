@@ -3,6 +3,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use segno_client::{
     api::{Album, Cover},
@@ -10,7 +11,7 @@ use segno_client::{
     clock::SystemClock,
     device::{Device, DeviceKind},
     http::Http,
-    library::{AlbumOrder, ReadError, Versions},
+    library::{AlbumOrder, ReadError, Reading, Versions, Waveform},
     machine::{
         edit::{Edit, Songs},
         lane::Press,
@@ -206,6 +207,31 @@ impl Segno {
         }
     }
 
+    /// The next question for a waveform, which waits for its answer.
+    async fn waveform(&self) -> (TcpStream, String) {
+        loop {
+            let mut socket = self.connection().await;
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") && !request.starts_with(b"GET ") {
+                assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            if request.starts_with("POST /api/v1/batch/waveforms ") {
+                return (socket, request);
+            }
+            reply(socket, "503 No", "", "").await;
+        }
+    }
+
+    async fn answer_waveform(&self, answer: &str) {
+        reply(self.waveform().await.0, "200 OK", "", answer).await;
+    }
+
+    async fn asks_for_no_waveform(&self) {
+        let question = tokio::time::timeout(Duration::from_millis(300), self.waveform()).await;
+        assert!(question.is_err(), "{question:?}");
+    }
+
     async fn online(&self, updates: &mut Updates) -> Socket {
         let (mut socket, path) = self.accept().await;
         assert_eq!(path, "/api/v1/events");
@@ -215,6 +241,31 @@ impl Segno {
         assert_eq!(version(next(updates).await), 7);
         socket
     }
+}
+
+const PENDING: &str = r#"{"items":{},"pending":["so_1"],"missing":[]}"#;
+const MISSING: &str = r#"{"items":{},"pending":[],"missing":["so_1"]}"#;
+
+/// Segno's answer with a waveform that has the same bar everywhere.
+fn computed(bar: f32) -> String {
+    let words = [2_u32.to_be_bytes(), 200_u32.to_be_bytes()].into_iter().chain([bar.to_be_bytes(); 200]);
+    let data = STANDARD.encode(words.flatten().collect::<Vec<_>>());
+    format!(r#"{{"items":{{"so_1":{{"etag":"e","data":"{data}"}}}},"pending":[],"missing":[]}}"#)
+}
+
+async fn bar(reading: Reading<Option<Waveform>>) -> f32 {
+    within(reading).await.unwrap().unwrap().0[199]
+}
+
+async fn tell(socket: &mut Socket, id: u64, kind: &str, data: &str) {
+    let event =
+        format!(r#"{{"id":{id},"type":"{kind}","serverTime":"2026-12-22T04:00:00.200Z","data":{data}}}"#);
+    socket.send(Message::text(event)).await.unwrap();
+}
+
+/// Until the core has carried out what it was told.
+async fn page_again(updates: &mut Updates) {
+    while !matches!(next(updates).await, Update::ReadPageAgain) {}
 }
 
 async fn reply(mut socket: TcpStream, status: &str, headers: &str, body: &str) {
@@ -724,4 +775,201 @@ async fn an_album_goes_into_the_queue_before_the_song_after_it() {
         reply(socket, "200 OK", "", r#"{"outcome":"applied"}"#).await;
     }
     assert!(edits[0].contains(r#"["a","b"]"#) && edits[1].contains(r#"["so_9"]"#), "{edits:?}");
+}
+
+/// REQ-BRW-13
+#[tokio::test]
+async fn a_waveform_comes_as_soon_as_segno_has_it() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    let (question, request) = segno.waveform().await;
+    assert!(request.ends_with(r#"{"songIds":["so_1"]}"#), "{request}");
+    reply(question, "200 OK", "", PENDING).await;
+
+    tell(&mut socket, 43, "media.ready", r#"{"kind":"waveform","ids":["so_2"]}"#).await;
+    tell(&mut socket, 44, "media.ready", r#"{"kind":"download","ids":["so_1"]}"#).await;
+    segno.asks_for_no_waveform().await;
+    tell(&mut socket, 45, "media.ready", r#"{"kind":"waveform","ids":["so_1"]}"#).await;
+    segno.answer_waveform(&computed(0.5)).await;
+    assert_eq!(bar(reading).await, 0.5);
+    // Nobody is asked for one that is known.
+    assert_eq!(bar(client.library().waveform("so_1")).await, 0.5);
+}
+
+#[tokio::test]
+async fn a_waveform_that_is_ready_before_the_answer_is_not_missed() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    let (question, _) = segno.waveform().await;
+    tell(&mut socket, 43, "media.ready", r#"{"kind":"waveform","ids":["so_1"]}"#).await;
+    tell(&mut socket, 44, "library.changed", "{}").await;
+    page_again(&mut updates).await;
+    reply(question, "200 OK", "", PENDING).await;
+    segno.answer_waveform(&computed(0.5)).await;
+    assert_eq!(bar(reading).await, 0.5);
+}
+
+/// `media.ready` does not come for a song that cannot be decoded, nor when Segno was done just before it noted who waits.
+#[tokio::test]
+async fn who_waits_for_a_waveform_asks_again_after_any_change() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let same = r#"{"generation":"g_1"}"#;
+    tell(&mut socket, 43, "library.changed", same).await;
+    page_again(&mut updates).await;
+
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    tell(&mut socket, 44, "library.changed", same).await;
+    // An outage does not end the waiting.
+    reply(segno.waveform().await.0, "503 No", "", "").await;
+    segno.asks_for_no_waveform().await;
+    tell(&mut socket, 45, "library.changed", same).await;
+    segno.answer_waveform(MISSING).await;
+    assert_eq!(within(reading).await, Ok(None));
+
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    tell(&mut socket, 46, "library.changed", same).await;
+    segno.answer_waveform(&computed(0.5)).await;
+    assert_eq!(bar(reading).await, 0.5);
+}
+
+#[tokio::test]
+async fn who_waits_for_a_waveform_asks_again_after_an_outage() {
+    for resync in [false, true] {
+        let (segno, client, mut updates) = Segno::start().await;
+        let mut socket = segno.online(&mut updates).await;
+        let reading = client.library().waveform("so_1");
+        segno.answer_waveform(PENDING).await;
+        segno.asks_for_no_waveform().await;
+        if resync {
+            tell(&mut socket, 43, "resync", r#"{"reason":"gap"}"#).await;
+        } else {
+            drop(socket);
+            socket = segno.accept().await.0;
+            socket.send(Message::text(HELLO)).await.unwrap();
+        }
+        segno.answer_waveform(&computed(0.5)).await;
+        assert_eq!(bar(reading).await, 0.5);
+    }
+}
+
+/// `library.changed` also comes for every play and rating.
+#[tokio::test]
+async fn waveforms_are_forgotten_only_with_a_new_generation() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let mut change = async |id: u64, kind: &str, data: &str| {
+        tell(&mut socket, id, kind, data).await;
+        page_again(&mut updates).await;
+    };
+    change(43, "library.changed", r#"{"generation":"g_1"}"#).await;
+    let first = client.library().waveform("so_1");
+    segno.answer_waveform(&computed(0.25)).await;
+    assert_eq!(bar(first).await, 0.25);
+
+    change(44, "library.changed", r#"{"generation":"g_1"}"#).await;
+    assert_eq!(bar(client.library().waveform("so_1")).await, 0.25);
+
+    change(45, "library.changed", r#"{"generation":"g_2"}"#).await;
+    let second = client.library().waveform("so_1");
+    segno.answer_waveform(&computed(0.5)).await;
+    assert_eq!(bar(second).await, 0.5);
+
+    change(46, "resync", r#"{"reason":"gap"}"#).await;
+    let third = client.library().waveform("so_1");
+    let (question, _) = segno.waveform().await;
+    // The answer is from before this change, so it is good for this reading only.
+    change(47, "library.changed", r#"{"generation":"g_3"}"#).await;
+    reply(question, "200 OK", "", &computed(0.75)).await;
+    assert_eq!(bar(third).await, 0.75);
+    let fourth = client.library().waveform("so_1");
+    segno.answer_waveform(&computed(1.0)).await;
+    assert_eq!(bar(fourth).await, 1.0);
+}
+
+/// Segno has it, and no other event would come.
+#[tokio::test]
+async fn a_lost_answer_does_not_leave_a_waveform_waiting() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    tell(&mut socket, 43, "media.ready", r#"{"kind":"waveform","ids":["so_1"]}"#).await;
+    reply(segno.waveform().await.0, "503 No", "", "").await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    segno.answer_waveform(&computed(0.5)).await;
+    assert_eq!(bar(reading).await, 0.5);
+}
+
+#[tokio::test]
+async fn quitting_ends_the_wait_for_a_waveform() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    drop(client);
+    assert_eq!(within(reading).await, Err(ReadError::NoAnswer));
+}
+
+#[tokio::test]
+async fn a_sign_out_ends_the_wait_for_a_waveform() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    let frame = CloseFrame { code: CloseCode::Policy, reason: "signed out".into() };
+    socket.close(Some(frame)).await.unwrap();
+    // Without a question: nobody answers one here.
+    assert_eq!(within(reading).await, Err(ReadError::Failed));
+}
+
+#[tokio::test]
+async fn a_waveform_that_cannot_be_had_is_an_error() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    for (status, answer, expected) in [
+        ("503 No", "", ReadError::NoAnswer),
+        ("200 OK", r#"{"items":{}}"#, ReadError::Failed),
+        ("200 OK", r#"{"items":{"so_1":{"data":"AAAA"}}}"#, ReadError::Failed),
+        ("200 OK", r#"{"items":{"so_1":{"data":"?"}}}"#, ReadError::Failed),
+    ] {
+        let reading = client.library().waveform("so_1");
+        reply(segno.waveform().await.0, status, "", answer).await;
+        assert_eq!(within(reading).await, Err(expected), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_waveform_is_not_asked_for_and_only_four_are_at_once() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let mut socket = segno.online(&mut updates).await;
+    let reading = client.library().waveform("so_1");
+    segno.answer_waveform(PENDING).await;
+    segno.asks_for_no_waveform().await;
+    drop(reading);
+    tell(&mut socket, 43, "media.ready", r#"{"kind":"waveform","ids":["so_1"]}"#).await;
+    segno.asks_for_no_waveform().await;
+
+    let readings: Vec<_> = (0..5).map(|_| client.library().waveform("so_1")).collect();
+    let mut questions = Vec::new();
+    for _ in 0..4 {
+        questions.push(segno.waveform().await.0);
+    }
+    segno.asks_for_no_waveform().await;
+    for question in questions {
+        reply(question, "200 OK", "", &computed(0.5)).await;
+    }
+    // The fifth finds what the others brought.
+    for reading in readings {
+        assert_eq!(bar(reading).await, 0.5);
+    }
 }

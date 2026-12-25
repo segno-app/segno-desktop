@@ -373,3 +373,21 @@ async fn the_library() {
     assert!(client.quit(Duration::from_secs(2)));
     assert_eq!(sign_out(&http).await, SignedOut::Revoked);
 }
+
+/// REQ-BRW-13
+#[tokio::test]
+#[ignore = "needs a test server"]
+async fn waveforms() {
+    let http = signed_in().await;
+    let (client, _updates) =
+        Client::start(http.clone(), account(), Arc::new(SystemClock::default()), |_| None).unwrap();
+    let library = client.library();
+    let albums = library.first_albums(AlbumOrder::Title, 1).await.unwrap();
+    let page = library.album(&albums[0].id).await.unwrap();
+    // It may have to be computed first.
+    let reading = library.waveform(&page.songs[0].id);
+    let waveform = tokio::time::timeout(Duration::from_secs(30), reading).await.unwrap().unwrap().unwrap();
+    assert!(waveform.0.contains(&1.0), "the loudest part is 1");
+    assert_eq!(library.waveform("so_unknown").await, Ok(None));
+    assert_eq!(sign_out(&http).await, SignedOut::Revoked);
+}

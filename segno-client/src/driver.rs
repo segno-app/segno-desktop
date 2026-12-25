@@ -305,10 +305,16 @@ impl Driver {
                     tracing::info!(?notice, "notice");
                     self.publish(Update::Notice(notice));
                 }
-                Effect::ReadPageAgain => self.publish(Update::ReadPageAgain),
+                Effect::ReadPageAgain => {
+                    self.library.waveforms().ask_again();
+                    self.publish(Update::ReadPageAgain);
+                }
                 Effect::ShowConnection(connection) => {
                     tracing::info!(?connection, "connection");
                     self.online = connection == Connection::Online;
+                    if connection == Connection::SignedOut {
+                        self.library.waveforms().signed_out();
+                    }
                     self.upload();
                     if self.online {
                         self.songs.connected();
@@ -619,7 +625,11 @@ impl Driver {
                 match &frame {
                     // Not only when the app shows that it is online again: Segno can be updated in less time.
                     Frame::Hello { .. } => self.read_server(),
-                    Frame::News(News::Library) => self.library_changed(),
+                    Frame::News(News::Library { generation }) => {
+                        self.library.waveforms().library_changed(generation.as_deref());
+                        self.library_changed();
+                    }
+                    Frame::News(News::Waveforms(song_ids)) => self.library.waveforms().ready(song_ids),
                     Frame::News(News::Queues) => self.queues.changed(self.clock.steady()),
                     Frame::News(News::Resume { album_id, point }) => {
                         self.library.resume_moved(album_id, point.as_deref());
@@ -627,6 +637,7 @@ impl Driver {
                     }
                     Frame::News(News::All) => {
                         self.library.missed_events();
+                        self.library.waveforms().missed_events();
                         self.library_changed();
                         self.queues.changed(self.clock.steady());
                     }

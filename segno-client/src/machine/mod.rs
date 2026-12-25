@@ -124,8 +124,12 @@ pub enum Frame {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
-    /// Something that pages show may have changed.
-    Library,
+    /// Something that pages show may have changed. The generation is another one when songs or files did.
+    Library {
+        generation: Option<String>,
+    },
+    /// Segno has computed the waveforms of these songs, which this computer asked for.
+    Waveforms(Vec<String>),
     /// The list of queues changed, or one of them.
     Queues,
     /// Events were missed: anything may have changed.

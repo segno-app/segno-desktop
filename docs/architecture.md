@@ -485,6 +485,13 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
   first, at the next start, so no file goes while a page uses it. A file the app cannot decode is fetched again. The core delivers encoded images, the app decodes them away from the UI thread.
   Segno's sizes and that version are kept in the cache too: after a start covers on this computer show without an answer,
   and every new connection reads them again. The app asks the core which size it gets and has no list of its own.
+- **Waveforms** (REQ-BRW-13) are for a seek bar, so an app asks for that of the playing song and the next one. While Segno
+  computes one (`pending`, §6.6), the reading waits inside the core. It asks again when `media.ready` names the song,
+  after every `library.changed` and `resync`, and with every `ReadPageAgain` of a new connection. `media.ready` alone is
+  not enough: it does not come for a song that Segno cannot decode. When such a question gets no answer, the next one
+  comes after 10 s at the latest. A sign-out ends the waiting. The last 200 are kept
+  in memory until the library has another generation or events were missed. No app here shows them yet, so the binding
+  does not have them.
 - **Device id** at sign-in: the install id. Segno then finds this computer's entry again after an update, a new sign-in
   or a reinstall that kept the settings. Only when Segno refuses it, because another account has it (§3.1), the id is
   `<install id>-<hash of the user name>`.
@@ -513,7 +520,7 @@ updates.next().await                        // the next Update
   libmpv appears. Reads are the one thing besides commands and updates: they answer with plain data too, and binding
   generators can carry them over.
 - **As JSON**, for an app that hands the data on, such as to a web page: with the cargo feature `serialize`, the live view,
-  songs, albums, artists, playlists, DJs and the pages can be written, under the names of the contract. It is no copy of
+  songs, albums, artists, playlists, DJs, pages and waveforms can be written, under the names of the contract. It is no copy of
   Segno's answer: what the core does not read is missing, and a value it does not know has become its harmless reading.
   What the core makes itself (search results, the start of a list, earlier queues) has its own fields, written in the same way.
   Commands, their answers and what `Update` adds to the live view (the place, `Here`, the facts) are left out: the contract has no

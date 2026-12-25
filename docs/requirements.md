@@ -131,6 +131,7 @@ How the pages look is in the design guide.
 | REQ-BRW-09 | A | Going back returns to the page as it was left, with its scroll position. | V |
 | REQ-BRW-10 | C, A | Changes in the library and ratings appear by themselves. Nothing flashes, jumps or loses its selection; only rows that differ are replaced. | T, V |
 | REQ-BRW-11 | C, A | A cover on screen stays until the next one is ready, and each place has one picture size, so a resize loads none again. Covers are cached on disk with a size limit; a damaged one is fetched again. | T, V |
+| REQ-BRW-13 | C | The core gives an app the waveform of a song. While Segno is still computing it, the app gets it as soon as it is there, without asking again. | T |
 
 ## 8. Queue, player bar and Now Playing
 
