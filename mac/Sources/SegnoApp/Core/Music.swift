@@ -110,6 +110,8 @@ final class Music {
     case .songs(let songs, let missing): follow(songs, missing: missing)
     case .volume(let level, let muted): follow(volume: level, isMuted: muted)
     case .readPageAgain: changes += 1
+    // No message for it yet.
+    case .versions: break
     case .rated(let albumID, let rating):
       ratings[albumID] = rating
       // Best New and an artist's mean go by the stars.

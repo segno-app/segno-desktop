@@ -142,9 +142,14 @@ partial update `PATCH` (JSON merge patch semantics unless stated); create `POST`
 
 ### 2.6 Versioning
 
-- Major version in the path. A breaking change is `/api/v2`; a server MAY serve both for a while.
-- Segno and its apps are released together. The contract has no feature flags and no compatibility path for older app or
-  server versions, so an app needs the Segno version it was built for.
+- `GET /server` (§3.6) lists in `apiVersions` the version numbers of this contract that the server speaks. The current
+  number is 1. It is not the `v1` in the path: every path starts with `/api/v1`, whatever the numbers are.
+- Segno adds a number when apps can come to depend on something new. It removes a number when apps built for that number
+  no longer work. The numbers in the list are consecutive, and the list is never empty.
+- Segno and its apps are released separately. An app knows the one number it was built for and looks for it in the list.
+  If it is there, the two fit. If the list has only higher numbers, the app is too old; if it has only lower ones, the
+  server is too old. The app then shows a message that says which of the two needs an update. It blocks nothing: the user
+  can go on, and what still works keeps working.
 - Clients MUST ignore unknown members and unknown enum values (an unknown event type is ignored, an unknown queue
   `state` is read as `paused`). Servers MUST ignore unknown request members.
 - `GET /server` (§3.6) lists in `features` only what depends on the tools Segno found at start (`transcode`,
@@ -322,6 +327,7 @@ success is enough for "reachable"; with an open push connection (§11) the clien
 }
 ```
 
+- `apiVersions`: the contract versions the server speaks (§2.6).
 - `features` lists only what depends on the tools Segno found at start: `transcode` when its Opus encoder works (§6.1;
   without it `format=opus` answers `404 not_found` and `transcode.formats` is `[]`), `accents` when ImageMagick is there
   (§6.7; without it `accents` is `null`). Everything else in this contract is always there and has no entry.
@@ -1441,7 +1447,10 @@ Every action except `pause` means "keep or start playing". A target never pauses
 
 The target confirms each command with the header **`Segno-Command: <commandId>`** on the write that carries it out: the
 `PATCH …/playback` it makes, or a heartbeat if nothing else changes. Segno then sends `command.done {commandId, by}` to
-the sender and logs it. A target that cannot carry it out sends the header on a `PATCH …/playback {kind: heartbeat, positionMs}`
+the sender and logs it. The `live.updated` of the write that carries out a command goes out before its `command.done`. A
+confirmation by a heartbeat sends no `live.updated`, unless it confirms a takeover, and `command.failed` can come before
+the `live.updated` that follows it. On a connection without `since`, or after `resync`, `command.done` can arrive before
+the first `live.updated`. A target that cannot carry it out sends the header on a `PATCH …/playback {kind: heartbeat, positionMs}`
 together with `Segno-Command-Error: <reason>` (e.g. `song_unavailable`); Segno sends `command.failed {commandId, reason,
 by}`. With no confirmation within `resultTimeoutMs` (6 s), Segno sends `command.failed {reason: "no_answer"}`.
 There is no retry. `items` and `stop` need no confirmation: Segno does not wait for them, and a holder sends no write
@@ -2206,8 +2215,8 @@ Phone (holder ls_A, playing Q1)       Segno                                  Mac
   |                                   | lease moves to the Mac               |
   |<-- queue.command stop             |                                      |
   |    {reason: transferred}          |                                      |
-  |<-- command.done {c_1, by: Mac} ---|                                      |
   |<-- live.updated ------------------|-- live.updated --------------------->|
+  |<-- command.done {c_1, by: Mac} ---|                                      |
 
 No answer within resultTimeoutMs (6 s), or any Segno-Command-Error on ls_B: ls_B is dropped, the phone plays on,
 the phone gets command.failed {reason}; a late write with ls_B -> 409 lease_lost.

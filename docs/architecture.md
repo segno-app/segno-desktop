@@ -460,7 +460,7 @@ let page = client.library().album(id).await; // reads for pages; dropped, they e
 updates.next().await                        // the next Update
 ```
 
-- **Out**: `Connection`, `Live` (queue, song, place, devices, modes), `Colour`,
+- **Out**: `Connection`, `Versions`, `Live` (queue, song, place, devices, modes), `Colour`,
   `Songs`, `Rated`, `Volume`, `ReadPageAgain`, `Notice`. A large part is shared, not copied, and an `Update`
   carries only the parts that changed.
 - **In**: `Press`, one entry per thing a user can do with the live queue, and a call each for stars, volume and colour.

@@ -96,6 +96,8 @@ public sealed partial class SignInView : UserControl
                 case SignInException.TooManyAttempts: ShowError(CredentialsError, "Too many attempts. Try again in a few minutes."); break;
                 case SignInException.Address: ShowError(ServerError, NotAnAddress); break;
                 case SignInException.NotSegno: ShowError(ServerError, "There is no Segno server at this address."); break;
+                case SignInException.AppTooOld: ShowError(ServerError, "This app is too old for this Segno server. Update the app."); break;
+                case SignInException.ServerTooOld: ShowError(ServerError, "This Segno server is too old for this app. Update the server."); break;
                 default: ShowError(ServerError, "No Segno server answers at this address."); break;
             }
         }

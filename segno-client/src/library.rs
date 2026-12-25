@@ -444,14 +444,51 @@ impl From<Summary> for EarlierQueue {
     }
 }
 
+/// The contract version that this core is built for (§2.6).
+const API_VERSION: u32 = 1;
+
+/// Whether this app and Segno fit together (§2.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Versions {
+    /// They do, or Segno does not say.
+    #[default]
+    Fit,
+    AppTooOld,
+    ServerTooOld,
+}
+
+/// The contract versions that Segno speaks. A list that cannot be read must not cost the rest of the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "serde_json::Value")]
+pub(crate) struct ApiVersions(Vec<u32>);
+
+impl From<serde_json::Value> for ApiVersions {
+    fn from(list: serde_json::Value) -> Self {
+        Self(serde_json::from_value(list).unwrap_or_default())
+    }
+}
+
+impl ApiVersions {
+    pub fn versions(&self) -> Versions {
+        match (self.0.iter().min(), self.0.iter().max()) {
+            (Some(lowest), _) if *lowest > API_VERSION => Versions::AppTooOld,
+            (_, Some(highest)) if *highest < API_VERSION => Versions::ServerTooOld,
+            _ => Versions::Fit,
+        }
+    }
+}
+
 /// What `GET /server` says that this core uses (§3.6).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Server {
     pub id: String,
     #[serde(default)]
     pub covers: Renditions,
     #[serde(default)]
     pub software: Software,
+    #[serde(default)]
+    api_versions: ApiVersions,
     accents: Option<Accents>,
 }
 
@@ -471,6 +508,10 @@ struct Accents {
 impl Server {
     pub fn fallback(&self) -> Option<Palette> {
         self.accents.as_ref()?.fallback
+    }
+
+    pub fn versions(&self) -> Versions {
+        self.api_versions.versions()
     }
 }
 
@@ -933,6 +974,23 @@ mod tests {
         let mut whole = serde_json::json!({ "id": "al" });
         whole.as_object_mut().unwrap().extend(json.as_object().unwrap().clone());
         Arc::new(serde_json::from_value(whole).unwrap())
+    }
+
+    /// REQ-SES-09
+    #[test]
+    fn who_is_too_old() {
+        for (server, expected) in [
+            (r#"{"id":"s","apiVersions":[1]}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":[1,2,3]}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":[3,2]}"#, Versions::AppTooOld),
+            (r#"{"id":"s","apiVersions":[0]}"#, Versions::ServerTooOld),
+            (r#"{"id":"s","apiVersions":[]}"#, Versions::Fit),
+            (r#"{"id":"s"}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":null}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":[2,-1]}"#, Versions::Fit),
+        ] {
+            assert_eq!(serde_json::from_str::<Server>(server).unwrap().versions(), expected, "{server}");
+        }
     }
 
     #[test]

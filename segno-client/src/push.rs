@@ -11,6 +11,7 @@ use tokio_tungstenite::tungstenite::{
 use crate::{
     api::{ResumePoint, Time},
     http::{Code, Error, Http},
+    library::{Server, Versions},
     machine::{Frame, News, link::Why},
 };
 
@@ -25,6 +26,8 @@ pub enum Incoming {
         server_ms: Option<u64>,
         frame: Frame,
     },
+    /// Read after a refusal.
+    Server(Server),
     /// Nothing follows after one of these two.
     Unauthorized,
     Closed {
@@ -52,7 +55,19 @@ impl Push {
             let last = match run(&http, since, &sender, on_quit).await {
                 Ok(code) => Incoming::Closed { code, why: Why::NoAnswer },
                 Err(Error::Refused { code: Code::Unauthorized, .. }) => Incoming::Unauthorized,
-                Err(Error::Refused { .. }) => Incoming::Closed { code: None, why: Why::ServerError },
+                Err(Error::Refused { code: Code::Unavailable | Code::RateLimited, .. }) => {
+                    Incoming::Closed { code: None, why: Why::ServerError }
+                }
+                Err(Error::Refused { .. }) => {
+                    let mut why = Why::ServerError;
+                    if let Ok(server) = http.get::<Server>("server").await {
+                        if server.versions() != Versions::Fit {
+                            why = Why::WrongVersion;
+                        }
+                        let _ = sender.send(Incoming::Server(server));
+                    }
+                    Incoming::Closed { code: None, why }
+                }
                 Err(_) => Incoming::Closed { code: None, why: Why::NoAnswer },
             };
             let _ = sender.send(last);

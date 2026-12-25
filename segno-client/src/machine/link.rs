@@ -37,6 +37,8 @@ pub enum Why {
     NoAnswer,
     /// It answers, but with a server error.
     ServerError,
+    /// It refuses this app because the versions do not fit (REQ-SES-09).
+    WrongVersion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

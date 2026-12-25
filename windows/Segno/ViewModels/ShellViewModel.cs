@@ -131,14 +131,14 @@ public sealed class ShellViewModel : ViewModelBase
                 else Navigator.Current.Reconnected();
                 OutdateOthers();
                 break;
-            case Connection.NoAnswer or Connection.ServerError:
+            case Connection.NoAnswer or Connection.ServerError or Connection.WrongVersion:
                 Offline.Reason = OfflineReason(_services.Music.Connection);
                 IsConnected = false;
                 break;
         }
     }
 
-    public static string OfflineReason(Connection connection) => connection == Connection.ServerError
+    public static string OfflineReason(Connection connection) => connection is Connection.ServerError or Connection.WrongVersion
         ? "Segno answers with an error. The app keeps trying by itself."
         : "Segno is not answering. The app keeps trying by itself.";
 

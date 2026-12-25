@@ -313,6 +313,12 @@ impl App {
                         }
                         SignInError::Address => (NOT_AN_ADDRESS, Row::Address),
                         SignInError::NotSegno => ("There is no Segno server at this address.", Row::Address),
+                        SignInError::AppTooOld => {
+                            ("This app is too old for this Segno server. Update the app.", Row::None)
+                        }
+                        SignInError::ServerTooOld => {
+                            ("This Segno server is too old for this app. Update the server.", Row::None)
+                        }
                         SignInError::Failed(error) => {
                             tracing::warn!(%error, "signing in");
                             ("No Segno server answers at this address.", Row::Address)
@@ -450,7 +456,7 @@ impl App {
                 let address = context.account.address.split_once("://").map_or("", |(_, host)| host);
                 let words = match why {
                     Why::NoAnswer => "is not answering",
-                    Why::ServerError => "answers with an error",
+                    Why::ServerError | Why::WrongVersion => "answers with an error",
                 };
                 window.show_unreachable(&format!("{address} {words}.\nThe app keeps trying by itself."));
             }

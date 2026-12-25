@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::{
     device::Device,
     http::{BadAddress, Code, Error, Http},
+    library::{ApiVersions, Versions},
     secret::Secret,
 };
 
@@ -36,6 +37,11 @@ pub enum SignInError {
     /// Something answers there, but it is not Segno.
     #[error("no Segno at this address")]
     NotSegno,
+    /// It failed, and this app is too old for the Segno there (REQ-SES-09).
+    #[error("the app is too old for this Segno")]
+    AppTooOld,
+    #[error("this Segno is too old for the app")]
+    ServerTooOld,
     #[error(transparent)]
     Failed(Error),
 }
@@ -106,6 +112,17 @@ pub async fn sign_in(
         let device = Id { id: own_device_id(&device.install_id, user) };
         answer = http.post("auth/login", &Request { device, ..request }).await;
     }
+    if let Err(
+        Error::Unexpected(_)
+        | Error::Refused { code: Code::InvalidRequest | Code::NotFound | Code::Other(_), .. },
+    ) = &answer
+    {
+        match versions(&http).await {
+            Versions::Fit => {}
+            Versions::AppTooOld => return Err(SignInError::AppTooOld),
+            Versions::ServerTooOld => return Err(SignInError::ServerTooOld),
+        }
+    }
     let answer = answer.map_err(|error| match error {
         Error::Unexpected(_) | Error::NotSegno => SignInError::NotSegno,
         Error::Refused { code: Code::Unauthorized, .. } => SignInError::Credentials,
@@ -122,6 +139,17 @@ pub async fn sign_in(
         user_name: answer.user.name,
         device_id: answer.device.id,
     })
+}
+
+/// Without a token only `GET /health` answers (§3.6). A Segno that does not say its versions there fits.
+async fn versions(http: &Http) -> Versions {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Health {
+        #[serde(default)]
+        api_versions: ApiVersions,
+    }
+    http.get::<Health>("health").await.map_or(Versions::Fit, |health| health.api_versions.versions())
 }
 
 /// Segno keeps a device id for one account only (§3.1). The first account on this computer has the install id itself.

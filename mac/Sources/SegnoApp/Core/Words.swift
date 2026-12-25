@@ -37,6 +37,8 @@ enum Words {
     case .Credentials: "The user name or password is wrong."
     case .TooManyAttempts: "Too many attempts. Try again in a few minutes."
     case .NotSegno: notSegno
+    case .AppTooOld: "This app is too old for this Segno server. Update the app."
+    case .ServerTooOld: "This Segno server is too old for this app. Update the server."
     case .NoAnswer, nil: noAnswer
     }
   }
@@ -45,7 +47,7 @@ enum Words {
   static func unreachable(_ connection: Connection) -> String? {
     switch connection {
     case .noAnswer: "Segno is not answering. The app keeps trying by itself."
-    case .serverError: "Segno answers with an error. The app keeps trying by itself."
+    case .serverError, .wrongVersion: "Segno answers with an error. The app keeps trying by itself."
     case .connecting, .online, .reconnecting, .signedOut: nil
     }
   }
@@ -56,7 +58,7 @@ enum Words {
     case .online: "Connected"
     case .reconnecting: "Reconnecting…"
     case .noAnswer: "Segno is not answering"
-    case .serverError: "Segno answers with an error"
+    case .serverError, .wrongVersion: "Segno answers with an error"
     case .signedOut: "Signed out"
     }
   }

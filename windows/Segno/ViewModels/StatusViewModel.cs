@@ -43,12 +43,12 @@ public sealed class StatusViewModel : ViewModelBase, IDisposable
     public string? ConnectionDetail => State switch
     {
         Client.Connection.Reconnecting => "The connection to Segno was lost. The app keeps trying.",
-        Client.Connection.NoAnswer or Client.Connection.ServerError => ShellViewModel.OfflineReason(State),
+        Client.Connection.NoAnswer or Client.Connection.ServerError or Client.Connection.WrongVersion => ShellViewModel.OfflineReason(State),
         _ => null,
     };
 
     public bool HasConnectionDetail => ConnectionDetail is not null;
-    public bool CanReconnect => State is Client.Connection.NoAnswer or Client.Connection.ServerError or Client.Connection.Reconnecting;
+    public bool CanReconnect => State is Client.Connection.NoAnswer or Client.Connection.ServerError or Client.Connection.WrongVersion or Client.Connection.Reconnecting;
     public RelayCommand Reconnect { get; }
 
     /// <summary>Host and port only.</summary>

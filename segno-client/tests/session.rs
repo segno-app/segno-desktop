@@ -126,6 +126,27 @@ async fn sign_in_says_what_is_wrong() {
     assert_eq!(refused, Err(SignInError::Failed(Error::NoAnswer("cannot connect".into()))));
 }
 
+/// REQ-SES-09: only when the sign-in failed in a way that the versions can explain.
+#[tokio::test]
+async fn sign_in_says_when_the_versions_do_not_fit() {
+    let refused = || answer("404 Not Found", "", r#"{"status":404,"code":"not_found"}"#);
+    for (versions, expected) in [
+        (r#""apiVersions":[2,3]"#, SignInError::AppTooOld),
+        (r#""apiVersions":[0]"#, SignInError::ServerTooOld),
+        (r#""apiVersions":[1]"#, SignInError::NotSegno),
+        (r#""status":"ok""#, SignInError::NotSegno),
+    ] {
+        let (address, requests) = server(vec![refused(), answer("200 OK", "", &format!("{{{versions}}}"))]);
+        assert_eq!(sign_in_at(&address).await, Err(expected));
+        assert!(requests.recv().unwrap().starts_with("POST /api/v1/auth/login "));
+        assert!(requests.recv().unwrap().starts_with("GET /api/v1/health "));
+    }
+    let wrong = answer("401 Unauthorized", "", r#"{"status":401,"code":"unauthorized"}"#);
+    let (address, requests) = server(vec![wrong]);
+    assert_eq!(sign_in_at(&address).await, Err(SignInError::Credentials));
+    assert_eq!(requests.iter().count(), 1);
+}
+
 /// REQ-SEC-01: neither the password nor the token goes where a redirect points.
 #[tokio::test]
 async fn redirects_are_not_followed() {

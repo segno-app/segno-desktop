@@ -21,7 +21,7 @@ use crate::{
     commands,
     files::Kept,
     http::{Code, Error, Http},
-    library::{self, EarlierQueue, Library, Server},
+    library::{self, EarlierQueue, Library, Server, Versions},
     machine::{
         Effect, Event, Frame, Machine, News, ReadId, Steady,
         holder::{CallId, Cue, ReadFailure, Sound, WriteFailure},
@@ -106,7 +106,8 @@ enum Answer {
         etag: Option<String>,
     },
     NoQueues,
-    Server(Server),
+    /// To the read with this number.
+    Server(u64, Server),
     Palette {
         cover_id: String,
         palette: Result<Option<Palette>, ()>,
@@ -155,6 +156,9 @@ struct Driver {
     player: Option<Box<dyn Player>>,
     outbox: Outbox,
     online: bool,
+    versions: Versions,
+    /// How often `GET /server` was asked.
+    server_reads: u64,
     /// Told when nothing plays here any more and Segno knows it.
     sleeper: Option<blocking::Sender<()>>,
     clock: Arc<dyn Clock>,
@@ -194,6 +198,8 @@ pub async fn run(
         player,
         outbox: Outbox::open(&account.folder, &account.server_id, &account.user_id, wall_time(&*clock, None)),
         online: false,
+        versions: Versions::default(),
+        server_reads: 0,
         sleeper: None,
         clock: clock.clone(),
         machine: Machine::new(seed),
@@ -303,8 +309,6 @@ impl Driver {
                     if self.online {
                         self.songs.connected();
                         self.queues.connected(now);
-                        let library = self.library.clone();
-                        self.ask(async move |_| library.server().await.ok().map(Answer::Server));
                     }
                     self.publish(Update::Connection(connection));
                 }
@@ -590,6 +594,8 @@ impl Driver {
                     return;
                 }
                 match &frame {
+                    // Not only when the app shows that it is online again: Segno can be updated in less time.
+                    Frame::Hello { .. } => self.read_server(),
                     Frame::News(News::Library) => self.library_changed(),
                     Frame::News(News::Queues) => self.queues.changed(self.clock.steady()),
                     Frame::News(News::Resume { album_id, point }) => {
@@ -610,6 +616,10 @@ impl Driver {
                 }
                 self.handle(Event::Frame { id, frame });
             }
+            Incoming::Server(server) => {
+                self.server_reads += 1;
+                self.answer(Answer::Server(self.server_reads, server));
+            }
             Incoming::Unauthorized => {
                 self.push = None;
                 self.handle(Event::Unauthorized);
@@ -619,6 +629,12 @@ impl Driver {
                 self.handle(Event::Closed { code, why });
             }
         }
+    }
+
+    fn read_server(&mut self) {
+        self.server_reads += 1;
+        let (read, library) = (self.server_reads, self.library.clone());
+        self.ask(async move |_| Some(Answer::Server(read, library.server().await.ok()?)));
     }
 
     fn library_changed(&mut self) {
@@ -668,7 +684,15 @@ impl Driver {
                 }
             }
             Answer::NoQueues => self.queues.failed(self.clock.steady()),
-            Answer::Server(server) => {
+            // An older answer may come after a newer one.
+            Answer::Server(read, _) if read != self.server_reads => {}
+            Answer::Server(_, server) => {
+                let versions = server.versions();
+                if versions != self.versions {
+                    tracing::info!(?versions, "versions");
+                    self.versions = versions;
+                    self.publish(Update::Versions(versions));
+                }
                 if let Some(palette) = server.fallback() {
                     let step = self.colours.fallback(palette);
                     self.colour(step);

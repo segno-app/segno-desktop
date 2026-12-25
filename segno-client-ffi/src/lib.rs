@@ -90,6 +90,10 @@ pub enum SignInError {
     TooManyAttempts,
     #[error("no Segno at this address")]
     NotSegno,
+    #[error("the app is too old for this Segno")]
+    AppTooOld,
+    #[error("this Segno is too old for the app")]
+    ServerTooOld,
     #[error("no answer")]
     NoAnswer,
 }
@@ -151,6 +155,8 @@ pub async fn sign_in(
         Some(Err(session::SignInError::Credentials)) => Err(SignInError::Credentials),
         Some(Err(session::SignInError::TooManyAttempts)) => Err(SignInError::TooManyAttempts),
         Some(Err(session::SignInError::NotSegno)) => Err(SignInError::NotSegno),
+        Some(Err(session::SignInError::AppTooOld)) => Err(SignInError::AppTooOld),
+        Some(Err(session::SignInError::ServerTooOld)) => Err(SignInError::ServerTooOld),
         Some(Err(session::SignInError::Failed(error))) => {
             tracing::warn!(%error, "signing in");
             Err(SignInError::NoAnswer)
@@ -210,6 +216,24 @@ pub fn play_on(devices: Vec<records::Device>, own_device: String) -> Vec<records
     api::players(devices, &own_device, |device| (&device.id, device.online && device.can_play))
 }
 
+/// Whether this app and Segno fit together. When Segno does not say, they do.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum Versions {
+    Fit,
+    AppTooOld,
+    ServerTooOld,
+}
+
+impl From<library::Versions> for Versions {
+    fn from(versions: library::Versions) -> Self {
+        match versions {
+            library::Versions::Fit => Self::Fit,
+            library::Versions::AppTooOld => Self::AppTooOld,
+            library::Versions::ServerTooOld => Self::ServerTooOld,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum Connection {
     Connecting,
@@ -218,6 +242,8 @@ pub enum Connection {
     /// Never online since the start.
     NoAnswer,
     ServerError,
+    /// Never online since the start, because the versions do not fit. `Versions` came before and says which is too old.
+    WrongVersion,
     SignedOut,
 }
 
@@ -229,6 +255,7 @@ impl From<link::Connection> for Connection {
             link::Connection::Reconnecting => Self::Reconnecting,
             link::Connection::Unreachable(link::Why::NoAnswer) => Self::NoAnswer,
             link::Connection::Unreachable(link::Why::ServerError) => Self::ServerError,
+            link::Connection::Unreachable(link::Why::WrongVersion) => Self::WrongVersion,
             link::Connection::SignedOut => Self::SignedOut,
         }
     }
@@ -246,6 +273,10 @@ pub enum Update {
     },
     Notice {
         notice: Notice,
+    },
+    /// It comes when that changes; until the first one they fit.
+    Versions {
+        versions: Versions,
     },
     ReadPageAgain,
     /// The songs of the live queue, and the ids of those that are gone from the library. The list may be a newer one
@@ -280,6 +311,7 @@ impl From<client::Update> for Update {
                 Self::Live { live: Live::new(&view, place, here, facts) }
             }
             client::Update::Notice(notice) => Self::Notice { notice: notice.into() },
+            client::Update::Versions(versions) => Self::Versions { versions: versions.into() },
             client::Update::ReadPageAgain => Self::ReadPageAgain,
             client::Update::Songs { songs, missing } => {
                 Self::Songs { songs: songs.values().map(Into::into).collect(), missing: missing.to_vec() }

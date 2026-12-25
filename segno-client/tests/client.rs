@@ -10,7 +10,7 @@ use segno_client::{
     clock::SystemClock,
     device::{Device, DeviceKind},
     http::Http,
-    library::{AlbumOrder, ReadError},
+    library::{AlbumOrder, ReadError, Versions},
     machine::{
         edit::{Edit, Songs},
         lane::Press,
@@ -654,6 +654,50 @@ async fn only_segnos_own_401_signs_out() {
         segno.answer("albums/al_1?include=songs", "401 Unauthorized", "", REFUSED).await;
         assert!(within(page).await.is_err());
         assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
+    }
+}
+
+/// REQ-SES-09: also when Segno takes no connection from an app that is too old. Said once, and again when it changes.
+#[tokio::test]
+async fn says_when_the_versions_do_not_fit() {
+    let (segno, _client, mut updates) = Segno::start().await;
+    let shows = async |updates: &mut Updates, why| {
+        let shown = next(updates).await;
+        assert!(
+            matches!(shown, Update::Connection(Connection::Unreachable(shown)) if shown == why),
+            "{shown:?}"
+        );
+    };
+    let refuse = async || {
+        segno.answer("events", "400 Bad Request", "", r#"{"code":"no_such_thing"}"#).await;
+        segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[2,3]}"#).await;
+    };
+    refuse().await;
+    assert!(matches!(next(&mut updates).await, Update::Versions(Versions::AppTooOld)));
+    shows(&mut updates, Why::WrongVersion).await;
+    // It still does not fit, but that is not why this one failed.
+    segno.answer("events", "503 No", "", "").await;
+    shows(&mut updates, Why::ServerError).await;
+    refuse().await;
+    shows(&mut updates, Why::WrongVersion).await;
+
+    let (mut socket, _) = segno.accept().await;
+    socket.send(Message::text(HELLO)).await.unwrap();
+    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[1,2]}"#).await;
+    assert!(matches!(next(&mut updates).await, Update::Connection(Connection::Online)));
+    assert!(matches!(next(&mut updates).await, Update::Versions(Versions::Fit)));
+
+    // Segno was updated so quickly that no outage was shown.
+    drop(socket);
+    let (mut socket, _) = segno.accept().await;
+    socket.send(Message::text(HELLO)).await.unwrap();
+    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[2]}"#).await;
+    loop {
+        match next(&mut updates).await {
+            Update::Versions(versions) => break assert_eq!(versions, Versions::AppTooOld),
+            Update::Connection(connection) => panic!("shown: {connection:?}"),
+            _ => {}
+        }
     }
 }
 

@@ -16,7 +16,7 @@ use crate::{
     colour::{Colour, Showing},
     driver::{self, Input},
     http::Http,
-    library::{EarlierQueue, Library},
+    library::{EarlierQueue, Library, Versions},
     machine::{
         Facts, Steady,
         holder::Here,
@@ -40,6 +40,9 @@ pub enum Update {
         facts: Facts,
     },
     Notice(Notice),
+    /// Whether this app and Segno fit together (REQ-SES-09). It comes when that changes; until the first one they fit.
+    /// For `Why::WrongVersion` it comes before the `Connection`.
+    Versions(Versions),
     /// Something in the library or about it changed: the visible page is to be read again.
     ReadPageAgain,
     /// The songs of the live queue, by id, and the ids of those that are gone from the library. The list may be a newer

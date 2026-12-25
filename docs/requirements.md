@@ -37,6 +37,7 @@ tries it by hand or by ear.
 | REQ-SES-06 | C | The app keeps one push connection. When it drops, or is silent for 2 × `heartbeatMs`, the app reconnects after 1 s, doubling to 60 s, with jitter, and at once when the network returns or the computer wakes. | T |
 | REQ-SES-07 | C, A | While push is down, the app polls as §11.3 says and shows that it is reconnecting once that takes longer than 5 s. The pages stay usable. | T, V |
 | REQ-SES-08 | C, A | When Segno cannot be reached at the start, the app shows why, offers Try Again, and keeps trying by itself. This includes a Segno that answers with a server error. | T, V |
+| REQ-SES-09 | C, A | The core knows the one version of Segno's contract that it is built for, and compares it with `apiVersions` of `GET /server` (§2.6): after every connection, and when Segno refuses one, unless it is only busy or not ready. The app can tell a connection that failed because of the versions from one that failed for another reason. A sign-in that fails for this reason says so too, when Segno lists its versions in `GET /health`. The app shows a message that says whether the app or Segno needs an update, and takes it away when the two fit again. It blocks nothing. | T, V |
 
 ## 3. The live queue and commands
 
