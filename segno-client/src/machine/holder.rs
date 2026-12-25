@@ -680,6 +680,8 @@ impl Holder {
         if let State::Playing(playing) = &mut self.state {
             // The grant moved it, which says nothing about a write without an answer.
             playing.played_at = queue.played_at;
+            // Whoever started it, now somebody here wants to hear it.
+            playing.why = Why::Pressed;
         }
         self.read_again(now, out);
     }
@@ -3774,10 +3776,17 @@ mod tests {
         let nobody = || serde_json::json!(null);
         // One that is not whole does not cost the command.
         let half = || serde_json::json!({ "deviceName": "Pixel" });
+        let nameless = || Some(Sender::default());
         let half_sender = Some(Sender { device_id: String::new(), device_name: "Pixel".into() });
         let cases = [
             ("takeover", from_phone(), Why::PlayOn { from: phone() }),
             ("takeover", half(), Why::PlayOn { from: half_sender }),
+            (
+                "play",
+                serde_json::json!({ "deviceId": null, "deviceName": 5 }),
+                Why::Asked { from: nameless() },
+            ),
+            ("play", serde_json::json!("phone"), Why::Asked { from: nameless() }),
             ("play", from_phone(), Why::Asked { from: phone() }),
             ("load", from_phone(), Why::Asked { from: phone() }),
             ("switch", from_phone(), Why::Asked { from: phone() }),
@@ -3820,6 +3829,19 @@ mod tests {
         assert_eq!(run.why(), Some(Why::GoesOn));
         run.press(Press::Next);
         assert_eq!(run.why(), Some(Why::GoesOn));
+    }
+
+    /// Play for exactly what sounds here already. Segno answers with the same lease.
+    #[test]
+    fn a_play_here_makes_an_unconfirmed_start_one_of_this_computer() {
+        let mut run = Run::new();
+        run.command(sent_by("play", serde_json::json!({ "deviceId": "phone", "deviceName": "Pixel" })));
+        run.read(Ok(with_songs(queue(1, 4, none()))));
+        run.sounds();
+        run.written(Err(WriteFailure::NoAnswer));
+        run.holder.granted_again(run.now, &queue(1, 5, none()), &mut run.out);
+        run.fails(Reason::Unplayable);
+        assert_eq!(run.why(), Some(Why::Pressed));
     }
 
     #[test]

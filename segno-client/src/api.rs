@@ -354,11 +354,18 @@ pub struct QueueCommand {
 }
 
 /// The device a command comes from. One that is not whole must not cost the command.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sender {
     pub device_id: String,
     pub device_name: String,
+}
+
+impl<'de> Deserialize<'de> for Sender {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let from = serde_json::Value::deserialize(deserializer)?;
+        let text = |name| from[name].as_str().unwrap_or_default().to_owned();
+        Ok(Self { device_id: text("deviceId"), device_name: text("deviceName") })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
