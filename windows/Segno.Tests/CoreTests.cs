@@ -197,6 +197,15 @@ public sealed class CoreTests
     public void ADevelopmentBuildSignsInToTestServersOnly(string address, bool may) =>
         Assert.Equal(may, AppPaths.IsTestServer(address, "test-one, test-two"));
 
+    /// <summary>REQ-SES-09</summary>
+    [Theory]
+    [InlineData(Connection.WrongVersion, Versions.AppTooOld, "This app is too old for your Segno server. Update this app.")]
+    [InlineData(Connection.WrongVersion, Versions.ServerTooOld, "Your Segno server is too old for this app. Update Segno on your server.")]
+    [InlineData(Connection.NoAnswer, Versions.AppTooOld, "Segno is not answering. The app keeps trying by itself.")]
+    [InlineData(Connection.ServerError, Versions.Fit, "Segno answers with an error. The app keeps trying by itself.")]
+    public void NoConnectionHasItsReason(Connection connection, Versions versions, string words) =>
+        Assert.Equal(words, Words.Unreachable(connection, versions));
+
     [Theory]
     [InlineData(AddFailure.NoAnswer, "Segno did not answer.")]
     [InlineData(AddFailure.Gone, "It has been removed from the library.")]

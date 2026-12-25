@@ -47,6 +47,25 @@ public static class Words
         _ => "Segno refused this",
     };
 
+    /// <summary>The connection was there and is gone.</summary>
+    public const string ConnectionLost = "The connection to Segno was lost. The app keeps trying.";
+
+    /// <summary>Why there has been no connection yet.</summary>
+    public static string Unreachable(Connection connection, Versions versions) => connection switch
+    {
+        Connection.WrongVersion when Of(versions) is { } tooOld => tooOld,
+        Connection.WrongVersion or Connection.ServerError => "Segno answers with an error. The app keeps trying by itself.",
+        _ => "Segno is not answering. The app keeps trying by itself.",
+    };
+
+    /// <summary>Which of the two needs an update; null when they fit.</summary>
+    public static string? Of(Versions versions) => versions switch
+    {
+        Versions.AppTooOld => "This app is too old for your Segno server. Update this app.",
+        Versions.ServerTooOld => "Your Segno server is too old for this app. Update Segno on your server.",
+        _ => null,
+    };
+
     public static string Of(Exception error) => error switch
     {
         ReadException.Gone => Gone,

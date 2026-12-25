@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Segno.Core;
+using Segno.WinUI.Controls;
 using Segno.WinUI.Navigation;
 using Segno.WinUI.Services;
 using Segno.WinUI.ViewModels;
@@ -32,6 +33,17 @@ public sealed partial class ShellView : UserControl
                 _ = SaveQueueDialog.ShowAsync(model, root);
         };
         ShowPage();
+        OfflineReason.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => AnnounceOffline());
+        shell.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ShellViewModel.IsOffline)) AnnounceOffline();
+        };
+    }
+
+    /// <summary>Once the page is there: before that a screen reader does not find the text.</summary>
+    private void AnnounceOffline()
+    {
+        if (Shell.IsOffline) DispatcherQueue.TryEnqueue(() => LiveText.Announce(OfflineReason));
     }
 
     public ShellViewModel Shell { get; }
@@ -62,7 +74,7 @@ public sealed partial class ShellView : UserControl
     /// <summary>Raised when the person wants to sign in again (Can't connect → Edit sign-in…).</summary>
     public event Action? EditSignInRequested;
 
-    public string OfflineTitle => $"Can't connect to {Shell.Services.Account.Host}";
+    public string OfflineServer => Shell.Services.Account.Host;
 
     private PageViewModel? _shownPage;
 

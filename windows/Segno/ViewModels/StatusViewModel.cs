@@ -1,4 +1,5 @@
 using Segno.WinUI.Views;
+using Segno.Core;
 using Segno.Client;
 using Segno.WinUI.Services;
 using Microsoft.UI.Xaml.Media;
@@ -42,8 +43,8 @@ public sealed class StatusViewModel : ViewModelBase, IDisposable
     /// <summary>The line under the status while it is not connected.</summary>
     public string? ConnectionDetail => State switch
     {
-        Client.Connection.Reconnecting => "The connection to Segno was lost. The app keeps trying.",
-        Client.Connection.NoAnswer or Client.Connection.ServerError or Client.Connection.WrongVersion => ShellViewModel.OfflineReason(State),
+        Client.Connection.Reconnecting => Words.ConnectionLost,
+        Client.Connection.NoAnswer or Client.Connection.ServerError or Client.Connection.WrongVersion => Words.Unreachable(State, _services.Music.Versions),
         _ => null,
     };
 

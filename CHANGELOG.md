@@ -7,7 +7,7 @@ The number in `Cargo.toml` is raised to that of the next release just before it.
 
 - What you add to the queue is played in the order in which you added it, also when Segno takes longer to read one of the albums.
 - When a device can't play the music it was given, the music stays on the device where it was.
-- Linux and Mac: the app says when its version and the server's don't fit together, and which of the two needs an update.
+- The app says when its version and the server's don't fit together, and which of the two needs an update.
 
 ## 0.4.0
 

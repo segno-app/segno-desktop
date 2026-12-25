@@ -88,6 +88,7 @@ public sealed class ShellViewModel : ViewModelBase
         NowPlayingModel = new NowPlayingViewModel(services, Playback);
         Offline = new CantConnectViewModel();
         services.Music.ConnectionChanged += OnConnectionChanged;
+        services.Music.VersionsChanged += OnVersionsChanged;
         services.Music.ColourChanged += colour => _ = Colour.TakeAsync(colour, services.Covers);
         services.Music.ReadAgain += ReadAgain;
     }
@@ -132,15 +133,20 @@ public sealed class ShellViewModel : ViewModelBase
                 OutdateOthers();
                 break;
             case Connection.NoAnswer or Connection.ServerError or Connection.WrongVersion:
-                Offline.Reason = OfflineReason(_services.Music.Connection);
+                Offline.Reason = Words.Unreachable(_services.Music.Connection, _services.Music.Versions);
                 IsConnected = false;
                 break;
         }
+        Raise(nameof(IsTooOld));
     }
 
-    public static string OfflineReason(Connection connection) => connection is Connection.ServerError or Connection.WrongVersion
-        ? "Segno answers with an error. The app keeps trying by itself."
-        : "Segno is not answering. The app keeps trying by itself.";
+    private void OnVersionsChanged()
+    {
+        Raise(nameof(TooOld));
+        Raise(nameof(IsTooOld));
+        if (_services.Music.Connection == Connection.WrongVersion)
+            Offline.Reason = Words.Unreachable(Connection.WrongVersion, _services.Music.Versions);
+    }
 
     /// <summary>The section root pages, made on the first switch to them and kept: a switch shows the same page again.</summary>
     private readonly Dictionary<Section, PageViewModel> _sectionRoots = new();
@@ -283,6 +289,13 @@ public sealed class ShellViewModel : ViewModelBase
 
     /// <summary>The library stays on screen meanwhile (REQ-SES-07).</summary>
     public bool IsReconnecting => _services.Music.Connection == Connection.Reconnecting;
+
+    /// <summary>Says that the app or Segno needs an update (REQ-SES-09); null when they fit.</summary>
+    public string? TooOld => Words.Of(_services.Music.Versions);
+
+    /// <summary>For the line over the page, only while connected: a lost connection stands in the same place and comes first, and
+    /// without the library the page that says so has the message.</summary>
+    public bool IsTooOld => TooOld is not null && _services.Music.Connection == Connection.Online;
 
     /// <summary>Now Playing covers the page column and the queue column; the window takes the playing album's accent.</summary>
     public bool NowPlaying

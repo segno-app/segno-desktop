@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Segno.Core;
 using Segno.Client;
+using Segno.WinUI.Controls;
 using Segno.WinUI.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -96,8 +97,8 @@ public sealed partial class SignInView : UserControl
                 case SignInException.TooManyAttempts: ShowError(CredentialsError, "Too many attempts. Try again in a few minutes."); break;
                 case SignInException.Address: ShowError(ServerError, NotAnAddress); break;
                 case SignInException.NotSegno: ShowError(ServerError, "There is no Segno server at this address."); break;
-                case SignInException.AppTooOld: ShowError(ServerError, "This app is too old for this Segno server. Update the app."); break;
-                case SignInException.ServerTooOld: ShowError(ServerError, "This Segno server is too old for this app. Update the server."); break;
+                case SignInException.AppTooOld: ShowError(CredentialsError, Words.Of(Versions.AppTooOld)!); break;
+                case SignInException.ServerTooOld: ShowError(CredentialsError, Words.Of(Versions.ServerTooOld)!); break;
                 default: ShowError(ServerError, "No Segno server answers at this address."); break;
             }
         }
@@ -135,5 +136,6 @@ public sealed partial class SignInView : UserControl
     {
         line.Text = text;
         line.Visibility = Visibility.Visible;
+        LiveText.Announce(line);
     }
 }

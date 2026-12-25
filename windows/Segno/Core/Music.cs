@@ -43,12 +43,14 @@ public sealed class Music(SegnoCore core, string ownDevice)
 
     public event Action? VolumeChanged;
     public event Action? ConnectionChanged;
+    public event Action? VersionsChanged;
     public event Action<Notice>? Said;
     public event Action? ReadAgain;
     public event Action<Colour>? ColourChanged;
 
     public Live? Live { get; private set; }
     public Connection Connection { get; private set; } = Connection.Connecting;
+    public Versions Versions { get; private set; } = Versions.Fit;
 
     /// <summary>A new list whenever a song or its place changed, else the same one.</summary>
     public IReadOnlyList<QueueEntry> Entries { get; private set; } = [];
@@ -96,6 +98,10 @@ public sealed class Music(SegnoCore core, string ownDevice)
                     RatingChanged?.Invoke(null);
                 }
                 ConnectionChanged?.Invoke();
+                break;
+            case Update.Versions versions:
+                Versions = versions.VersionsValue;
+                VersionsChanged?.Invoke();
                 break;
             case Update.Notice notice:
                 Said?.Invoke(notice.NoticeValue);

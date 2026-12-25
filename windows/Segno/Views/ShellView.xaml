@@ -1,7 +1,8 @@
 <UserControl x:Class="Segno.WinUI.Views.ShellView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:c="using:Segno.WinUI.Controls">
+             xmlns:c="using:Segno.WinUI.Controls"
+             xmlns:core="using:Segno.Core">
   <Grid>
     <Grid.RowDefinitions>
       <RowDefinition Height="*" />
@@ -20,7 +21,9 @@
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <InfoBar IsOpen="{x:Bind Shell.IsReconnecting, Mode=OneWay}" IsClosable="False" Severity="Warning" Margin="24,12,24,0"
-                 Message="The connection to Segno is lost. The app keeps trying." />
+                 Message="{x:Bind core:Words.ConnectionLost}" />
+        <InfoBar IsOpen="{x:Bind Shell.IsTooOld, Mode=OneWay}" IsClosable="False" Severity="Warning" Margin="24,12,24,0"
+                 Message="{x:Bind Shell.TooOld, Mode=OneWay}" />
         <!-- Two hosts take turns: the page being left stays drawn in its host under the new one and fades out (no empty frame). -->
         <ContentControl x:Name="PageHostB" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsTabStop="False" />
@@ -43,8 +46,9 @@
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,60" Spacing="0">
         <FontIcon Glyph="&#xEB5E;" FontSize="56" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         <TextBlock Margin="0,18,0,0" HorizontalAlignment="Center" Style="{StaticResource SectionTitle}"
-                   Text="{x:Bind OfflineTitle}" />
-        <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="480"
+                   Text="Can't connect to server" />
+        <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center" Style="{StaticResource Secondary}" Text="{x:Bind OfflineServer}" />
+        <TextBlock x:Name="OfflineReason" AutomationProperties.LiveSetting="Polite" Margin="0,2,0,0" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="480"
                    Style="{StaticResource Secondary}" Text="{x:Bind Shell.Offline.Reason, Mode=OneWay}" />
         <StackPanel Margin="0,20,0,0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
           <Button Style="{StaticResource AccentButtonStyle}" Content="Try again" Command="{x:Bind Shell.Retry}" />

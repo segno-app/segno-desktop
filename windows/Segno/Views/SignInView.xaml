@@ -12,12 +12,12 @@
 
         <TextBox x:Name="Server" Margin="0,26,0,0" Header="Server address" PlaceholderText="https://music.example:7440"
                  InputScope="Url" IsSpellCheckEnabled="False" TextChanged="OnInputChanged" />
-        <TextBlock x:Name="ServerError" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
+        <TextBlock x:Name="ServerError" AutomationProperties.LiveSetting="Polite" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
         <TextBox x:Name="UserName" Margin="0,16,0,0" Header="User name" IsSpellCheckEnabled="False" TextChanged="OnInputChanged" />
         <PasswordBox x:Name="Password" Margin="0,16,0,0" Header="Password" PasswordRevealMode="Peek"
                      PasswordChanged="OnPasswordChanged" KeyDown="OnPasswordKeyDown" />
-        <TextBlock x:Name="CredentialsError" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
+        <TextBlock x:Name="CredentialsError" AutomationProperties.LiveSetting="Polite" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
         <Button x:Name="SignInButton" AutomationProperties.Name="Sign in" Margin="0,24,0,0" Height="36" HorizontalAlignment="Stretch"
                 Style="{StaticResource AccentButtonStyle}" Click="OnSignIn" IsEnabled="False">
