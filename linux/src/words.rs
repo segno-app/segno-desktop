@@ -4,13 +4,26 @@ use gtk::glib;
 use segno_client::{
     api::Time,
     http::Code,
-    library::{Heading, ReadError, Section},
+    library::{Heading, ReadError, Section, Versions},
     machine::lane::{AddFailure, Notice},
     player::Reason,
 };
 
 /// Said by a screen reader after the name of the best match in Search.
 pub const OPENS_WITH_RETURN: &str = "opens with Return";
+
+pub const CONNECTION_LOST: &str = "The connection to Segno was lost. The app keeps trying.";
+pub const APP_TOO_OLD: &str = "This app is too old for your Segno server. Update this app.";
+pub const SERVER_TOO_OLD: &str = "Your Segno server is too old for this app. Update Segno on your server.";
+
+/// Nothing when they fit together.
+pub fn versions(versions: Versions) -> Option<&'static str> {
+    match versions {
+        Versions::Fit => None,
+        Versions::AppTooOld => Some(APP_TOO_OLD),
+        Versions::ServerTooOld => Some(SERVER_TOO_OLD),
+    }
+}
 
 /// How long a song is, to the nearest second.
 pub fn song_length(ms: u64) -> String {

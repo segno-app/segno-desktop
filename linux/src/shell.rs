@@ -23,7 +23,7 @@ use crate::{
     },
     queue::{self, QueueColumn},
     settings::Values,
-    state::About,
+    state::{About, State},
     thing::Thing,
     widgets::{
         cover::CoverView,
@@ -197,9 +197,8 @@ impl Shell {
         shell.follow_pages();
         shell.follow_search();
         shell.connect_current_breakpoint_notify(Self::fit);
-        context.state.on(About::Connection, &shell, |shell, state| {
-            shell.imp().banner.set_revealed(state.connection() == Some(Connection::Reconnecting));
-        });
+        shell.show_banner(&context.state);
+        context.state.on(About::Connection, &shell, Self::show_banner);
         // Without a song there is nothing for Now Playing to show.
         context.state.on(About::Live, &shell, |shell, state| {
             if state.now().is_none() {
@@ -250,6 +249,18 @@ impl Shell {
         imp.dj.get().inspect(|dj| dj.set_named(room > Room::Tight));
         self.show_buttons();
         self.show_title();
+    }
+
+    /// The lost connection, or else that the versions do not fit. The words stay while it goes.
+    fn show_banner(&self, state: &State) {
+        let banner = &self.imp().banner;
+        let is_lost = state.connection() == Some(Connection::Reconnecting);
+        let words = if is_lost { Some(words::CONNECTION_LOST) } else { words::versions(state.versions()) };
+        if let Some(words) = words {
+            banner.set_title(words);
+            banner.set_button_label(is_lost.then_some("Try Again"));
+        }
+        banner.set_revealed(words.is_some());
     }
 
     /// While the queue's column is open, its own title bar has these three.

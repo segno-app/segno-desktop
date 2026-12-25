@@ -14,6 +14,7 @@ use segno_client::{
     clock::SystemClock,
     device::Device,
     http::Http,
+    library::Versions,
     machine::{
         lane::{Notice, Press},
         link::{Connection, Why},
@@ -313,12 +314,8 @@ impl App {
                         }
                         SignInError::Address => (NOT_AN_ADDRESS, Row::Address),
                         SignInError::NotSegno => ("There is no Segno server at this address.", Row::Address),
-                        SignInError::AppTooOld => {
-                            ("This app is too old for this Segno server. Update the app.", Row::None)
-                        }
-                        SignInError::ServerTooOld => {
-                            ("This Segno server is too old for this app. Update the server.", Row::None)
-                        }
+                        SignInError::AppTooOld => (words::APP_TOO_OLD, Row::None),
+                        SignInError::ServerTooOld => (words::SERVER_TOO_OLD, Row::None),
                         SignInError::Failed(error) => {
                             tracing::warn!(%error, "signing in");
                             ("No Segno server answers at this address.", Row::Address)
@@ -420,6 +417,7 @@ impl App {
             let Some(context) = context.upgrade().filter(|_| self.session.get() == session) else { return };
             let connection =
                 if let Update::Connection(connection) = &update { Some(*connection) } else { None };
+            let versions = if let Update::Versions(versions) = &update { Some(*versions) } else { None };
             match context.state.take(update) {
                 Some(Update::Notice(Notice::Disliked { album_id })) => context.confirm_dislike(&album_id),
                 Some(Update::Notice(notice)) => {
@@ -440,7 +438,19 @@ impl App {
             }
             context.learn_stations();
             context.follow_skip();
+            versions.inspect(|versions| self.versions_changed(&context, *versions));
             connection.inspect(|connection| self.connection_changed(&context, *connection));
+        }
+    }
+
+    /// The page and its banner follow the state. A screen reader says it here, once and wherever it stands.
+    fn versions_changed(self: &Rc<Self>, context: &Rc<Context>, versions: Versions) {
+        if let (Some(words), Some(window)) = (words::versions(versions), self.window()) {
+            window.announce(words, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+        // The app or Segno may be the older one now, for the same reason.
+        if let Some(connection @ Connection::Unreachable(Why::WrongVersion)) = context.state.connection() {
+            self.connection_changed(context, connection);
         }
     }
 
@@ -454,11 +464,13 @@ impl App {
             Connection::Connecting | Connection::Reconnecting => {}
             Connection::Unreachable(why) => {
                 let address = context.account.address.split_once("://").map_or("", |(_, host)| host);
+                let error = "Segno answers with an error. The app keeps trying by itself.";
                 let words = match why {
-                    Why::NoAnswer => "is not answering",
-                    Why::ServerError | Why::WrongVersion => "answers with an error",
+                    Why::NoAnswer => "Segno is not answering. The app keeps trying by itself.",
+                    Why::ServerError => error,
+                    Why::WrongVersion => words::versions(context.state.versions()).unwrap_or(error),
                 };
-                window.show_unreachable(&format!("{address} {words}.\nThe app keeps trying by itself."));
+                window.show_unreachable(&format!("{}\n{words}", glib::markup_escape_text(address)));
             }
             Connection::SignedOut => self.signed_out(),
         }

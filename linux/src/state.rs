@@ -14,7 +14,7 @@ use gtk::{
 use segno_client::{
     api::{Album, Cover, Device, LiveView, Queue, QueueState, Song},
     client::Update,
-    library::EarlierQueue,
+    library::{EarlierQueue, Versions},
     machine::{Facts, holder::Here, link::Connection, live::Anchor},
 };
 
@@ -27,6 +27,7 @@ pub enum About {
     Live,
     /// The stars of some album.
     Ratings,
+    /// Or whether the versions of the app and Segno fit together.
     Connection,
     Volume,
     /// The list of earlier queues.
@@ -79,6 +80,7 @@ mod imp {
         pub now: RefCell<Option<Now>>,
         pub ratings: RefCell<HashMap<String, u8>>,
         pub connection: Cell<Option<Connection>>,
+        pub versions: Cell<Versions>,
         pub volume: Cell<(f64, bool)>,
         pub queues: RefCell<Arc<[EarlierQueue]>>,
     }
@@ -165,6 +167,10 @@ impl State {
                     imp.ratings.borrow_mut().clear();
                 }
                 imp.connection.set(Some(connection));
+                About::Connection
+            }
+            Update::Versions(versions) => {
+                imp.versions.set(versions);
                 About::Connection
             }
             Update::Volume { level, muted } => {
@@ -359,6 +365,10 @@ impl State {
 
     pub fn connection(&self) -> Option<Connection> {
         self.imp().connection.get()
+    }
+
+    pub fn versions(&self) -> Versions {
+        self.imp().versions.get()
     }
 
     pub fn volume(&self) -> (f64, bool) {
