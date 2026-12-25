@@ -5,6 +5,7 @@ The number in `Cargo.toml` is raised to that of the next release just before it.
 
 ## 0.4.1 (not released yet)
 
+- What you add to the queue is played in the order in which you added it, also when Segno takes longer to read one of the albums.
 - When a device can't play the music it was given, the music stays on the device where it was.
 
 ## 0.4.0

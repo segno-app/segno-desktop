@@ -531,7 +531,7 @@ fn joins_exactly(name: &str, song: &[u8], rate: usize, filling: usize) {
     };
     for (sized, at_ms) in [(true, 0), (false, 0), (true, 500)] {
         // An unpatched FFmpeg does not see where an MP3 of unknown size ends and plays its filling. Segno leaves the
-        // size out only while it converts, and it converts to Opus only (docs/api-v1.md §6.2).
+        // size out only while it converts, and it converts to Opus only (§6.2).
         if !sized && !PATCHED && name.starts_with("MP3") {
             continue;
         }

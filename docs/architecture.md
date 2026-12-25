@@ -1,7 +1,7 @@
 # Segno desktop: architecture
 
 How the core and the apps are built so that they meet `requirements.md`. Section numbers (§) are
-Segno's contract, `api-v1.md`. The reasons for the main choices are in section 13.
+Segno's contract, `api-v1.md` (`AGENTS.md` has the link). The reasons for the main choices are in section 13.
 
 ## 1. The whole in one page
 

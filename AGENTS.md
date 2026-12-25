@@ -15,7 +15,7 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
    `mac/scripts/check`. It ends with "all checks passed". The first run
    compiles for several minutes, and needs `ffmpeg` and, on Windows, the project's own libmpv: `README.md` says how to get both.
 3. `docs/requirements.md` says what the apps must do, `docs/architecture.md` how the core does it and why, and
-   `docs/design-guide.md` how it looks. `docs/api-v1.md` is what the server does.
+   `docs/design-guide.md` how it looks. Segno's contract ("Rules") is what the server does.
 4. What all apps share is in `segno-client/` (state, queue, network) and `segno-player-mpv/` (sound). Each app is in a folder of its
    own. A change of the core's interface also goes through `segno-client-ffi/` to Windows and the Mac.
 
@@ -29,8 +29,9 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 - **Native first.** Use the platform's own components. One of our own needs a one-line reason (REQ-P-01).
 - **Requirements first.** Work names the requirement it meets (`docs/requirements.md`). Behaviour that no requirement
   covers is a question for the maintainer. A word or a measure needs no requirement: the design guide decides it.
-- **The contract** is `docs/api-v1.md`, a byte-for-byte copy of the Segno server's own document. A gap in it is a
-  question for the maintainer, never a workaround.
+- **The contract** is [Segno's `api-v1.md`](https://github.com/segno-app/segno/blob/d767c91c2f86815034c8fa5682127fd61ba845ad/docs/api/api-v1.md)
+  at the commit in this link, which will be a version tag again with the next release of Segno. No copy is kept here. An update of the
+  link comes with what changes for the apps, and `README.md` has the same link. A gap in the contract is a question for the maintainer, never a workaround.
 - **Segno owns the state and the derived data.** The app shows Segno's live state, sends commands, and plays only with a
   lease Segno granted.
 - **Test servers.** Test against a Segno of your own that holds nothing you would miss, never against one that is in

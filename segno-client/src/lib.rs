@@ -1,5 +1,5 @@
 //! The core of the Segno desktop apps: Segno's API, the live queue and playback, without a user interface.
-//! In all comments a bare "§" is a section of Segno's API, `docs/api-v1.md`.
+//! In all comments a bare "§" is a section of Segno's API, `api-v1.md`: `AGENTS.md` has the link.
 
 pub mod api;
 mod best;
