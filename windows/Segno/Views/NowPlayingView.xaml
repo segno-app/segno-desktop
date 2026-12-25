@@ -52,8 +52,8 @@
     </DataTemplate>
     <DataTemplate x:Key="DiscHeader" x:DataType="vm:QueueDiscHeader">
       <Grid MinHeight="28" Padding="12,0">
-        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" Text="{x:Bind Title}" />
-        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Text="{x:Bind Length}" />
+        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" Text="{x:Bind Title, Mode=OneWay}" />
+        <TextBlock FontSize="12" Foreground="{ThemeResource InkSecondaryBrush}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Text="{x:Bind Length, Mode=OneWay}" />
       </Grid>
     </DataTemplate>
     <DataTemplate x:Key="AlbumHeader" x:DataType="vm:QueueAlbumHeader">
@@ -62,10 +62,10 @@
           <ColumnDefinition Width="40" />
           <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <c:CoverImage Width="40" Height="40" CoverId="{x:Bind CoverId}" />
+        <c:CoverImage Width="40" Height="40" CoverId="{x:Bind CoverId, Mode=OneWay}" />
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album}" />
-          <c:AlbumLine Foreground="{ThemeResource InkSecondaryBrush}" Facts="{x:Bind Facts}" />
+          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album, Mode=OneWay}" />
+          <c:AlbumLine Foreground="{ThemeResource InkSecondaryBrush}" Facts="{x:Bind Facts, Mode=OneWay}" />
         </StackPanel>
       </Grid>
     </DataTemplate>

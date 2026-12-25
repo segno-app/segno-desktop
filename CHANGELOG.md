@@ -11,6 +11,7 @@ The number in `Cargo.toml` is raised to that of the next release just before it.
 - After another device has changed the queue, the mark for the playing song stays on the right song.
 - **Mac:** When something you press fails, only that goes back. Other changes to the queue that are still on their way stay as you made them.
 - **Linux:** With a DJ, a message about something else no longer lets Skip Album and Dislike be pressed again too early.
+- **Windows:** The heading of an album in the queue no longer fades out and in when songs are added, moved or removed below it.
 
 ## 0.4.0
 

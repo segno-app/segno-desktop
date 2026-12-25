@@ -19,27 +19,42 @@ public abstract class QueueRow(IReadOnlyList<QueueEntry> entries) : ViewModelBas
     public virtual void Take(QueueRow fresh) => Entries = fresh.Entries;
 }
 
-/// <summary>A block of 3+ songs of one album in a row: 44 cover, album, "artist · 2021 · 42m".</summary>
-public sealed class QueueAlbumHeader(IReadOnlyList<QueueEntry> entries) : QueueRow(entries)
+/// <summary>The heading of an album block or of a disc in it. It stays while songs come and go under it.</summary>
+/// <param name="only">The album has no other block in the list. Of several nobody can say which one is which after an edit: they
+/// are the same only with the same songs.</param>
+public abstract class QueueHeader(IReadOnlyList<QueueEntry> entries, bool only) : QueueRow(entries)
 {
+    public override string Key => only ? $"{GetType().Name}:{Entries[0].AlbumId}" : base.Key;
+
+    public override void Take(QueueRow fresh)
+    {
+        base.Take(fresh);
+        Raise("");
+    }
+}
+
+/// <summary>A block of 3+ songs of one album in a row: 44 cover, album, "artist · 2021 · 42m".</summary>
+public sealed class QueueAlbumHeader(IReadOnlyList<QueueEntry> entries, bool only) : QueueHeader(entries, only)
+{
+    /// <summary>One that is read: a song that just came in at the top may not be yet.</summary>
+    private Song? Read => Entries.Select(entry => entry.Song).FirstOrDefault(song => song is not null);
+
     public string AlbumId => Entries[0].AlbumId!;
-    public string Album => Entries[0].Song?.AlbumName ?? "";
+    public string Album => Read?.AlbumName ?? "";
     public override string ToString() => $"Album {Album}";
 
-    /// <summary>With what it shows: the songs may be read only after the queue is on screen.</summary>
-    public override string Key => $"{base.Key}:{Album}:{CoverId}:{Facts}";
-    public string? CoverId => Entries[0].Song?.CoverId;
-    public string? ArtistId => Entries[0].Song?.ArtistId;
+    public string? CoverId => Read?.CoverId;
+    public string? ArtistId => Read?.ArtistId;
 
-    public Controls.AlbumFacts Facts => new(Entries[0].Song?.AlbumArtistName,
-        Formatting.Year(Entries[0].Song?.Year), Formatting.Collection(Entries.Sum(entry => entry.DurationMs)));
+    public Controls.AlbumFacts Facts => new(Read?.AlbumArtistName,
+        Formatting.Year(Read?.Year), Formatting.Collection(Entries.Sum(entry => entry.DurationMs)));
 }
 
 /// <summary>"Disc 2 · Live" inside a multi-disc block, with the disc's length.</summary>
-public sealed class QueueDiscHeader(IReadOnlyList<QueueEntry> entries, int disc) : QueueRow(entries)
+public sealed class QueueDiscHeader(IReadOnlyList<QueueEntry> entries, bool only, int disc) : QueueHeader(entries, only)
 {
     public string Title => Formatting.Facts($"Disc {disc}", Entries.Select(entry => entry.Song?.DiscSubtitle).FirstOrDefault(title => title is { Length: > 0 }));
-    public override string Key => $"{base.Key}:{Title}:{Length}";
+    public override string Key => $"{base.Key}:{disc}";
     public override string ToString() => Title;
     public string Length => Formatting.Collection(Entries.Sum(entry => entry.DurationMs));
 }
@@ -164,13 +179,16 @@ public sealed class QueueColumnViewModel : ViewModelBase
     public static List<QueueRow> Build(IReadOnlyList<QueueEntry> queue, IEnumerable<Part> parts)
     {
         var rows = new List<QueueRow>();
-        foreach (var part in parts)
+        var all = parts.ToList();
+        var blocks = all.Where(part => part.IsAlbum).CountBy(part => queue[(int)part.Start].AlbumId!).ToDictionary();
+        foreach (var part in all)
         {
             var i = (int)part.Start;
             if (part.IsAlbum)
             {
                 var block = queue.Skip(i).Take((int)part.Count).ToList();
-                rows.Add(new QueueAlbumHeader(block));
+                var only = blocks[block[0].AlbumId!] == 1;
+                rows.Add(new QueueAlbumHeader(block, only));
                 var numbers = block.Select(entry => entry.Song?.Disc ?? 1).ToList();
                 // Only where the songs of each disc stand together: shuffled, a disc would have several.
                 var discs = numbers.Distinct().Count() is > 1 and var count
@@ -182,7 +200,7 @@ public sealed class QueueColumnViewModel : ViewModelBase
                     var disc = block[k].Song?.Disc ?? 1;
                     var discEnd = k;
                     while (discEnd < block.Count && (block[discEnd].Song?.Disc ?? 1) == disc) discEnd++;
-                    if (discs) rows.Add(new QueueDiscHeader(block.Skip(k).Take(discEnd - k).ToList(), (int)disc));
+                    if (discs) rows.Add(new QueueDiscHeader(block.Skip(k).Take(discEnd - k).ToList(), only, (int)disc));
                     for (var m = k; m < discEnd; m++) rows.Add(new QueueSongRow(block[m], i + m, true, artist));
                     k = discEnd;
                 }

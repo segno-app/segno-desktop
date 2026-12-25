@@ -12,10 +12,10 @@
           <ColumnDefinition Width="44" />
           <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <c:CoverImage Width="44" Height="44" CoverId="{x:Bind CoverId}" />
+        <c:CoverImage Width="44" Height="44" CoverId="{x:Bind CoverId, Mode=OneWay}" />
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album}" />
-          <c:AlbumLine Facts="{x:Bind Facts}" />
+          <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{x:Bind Album, Mode=OneWay}" />
+          <c:AlbumLine Facts="{x:Bind Facts, Mode=OneWay}" />
         </StackPanel>
       </Grid>
     </DataTemplate>
@@ -25,8 +25,8 @@
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Title}" />
-        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Length}" />
+        <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Title, Mode=OneWay}" />
+        <TextBlock Grid.Column="1" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Text="{x:Bind Length, Mode=OneWay}" />
       </Grid>
     </DataTemplate>
     <DataTemplate x:Key="Song" x:DataType="vm:QueueSongRow">
