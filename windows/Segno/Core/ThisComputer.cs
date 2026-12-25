@@ -10,17 +10,20 @@ public static class ThisComputer
 
     public static string Version { get; } = typeof(ThisComputer).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
-    public static ThisDevice Device { get; } = new(InstallId(), Environment.MachineName, "windows", null, "segno-windows",
+    public static ThisDevice Device { get; } = new(
+        InstallId(new KeptFile(Path.Combine(AppPaths.DataDirectory, "install-id"))), Environment.MachineName, "windows", null, "segno-windows",
         "Segno for Windows", Version, HasBattery());
 
     public static Kind Kind => Device.Laptop ? Kind.Laptop : Kind.Desktop;
 
     /// <summary>Made once per installation and kept across updates.</summary>
-    private static string InstallId()
+    internal static string InstallId(KeptFile file)
     {
-        var file = new KeptFile(Path.Combine(AppPaths.DataDirectory, "install-id"));
-        if (file.Read(text => Guid.Parse(text.Trim()).ToString()) is { } stored) return stored;
+        var stored = file.Read(text => Guid.TryParse(text.Trim(), out var id) ? id.ToString() : "");
+        if (stored is { Length: > 0 }) return stored;
         var made = Guid.NewGuid().ToString();
+        // The old one is most likely good, and there again at the next start.
+        if (file.Unread) return made;
         try
         {
             file.Write(made);

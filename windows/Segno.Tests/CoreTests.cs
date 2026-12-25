@@ -239,7 +239,7 @@ public sealed class KeptFileTests : IDisposable
     }
 
     /// <summary>As a virus scanner holds it: nobody else may open or replace it.</summary>
-    private FileStream Hold() => new(FilePath, FileMode.Open, FileAccess.Read, FileShare.None);
+    private FileStream Hold(FileShare others = FileShare.None) => new(FilePath, FileMode.Open, FileAccess.Read, others);
 
     private void WhileHeldForAMoment(Action step)
     {
@@ -285,6 +285,20 @@ public sealed class KeptFileTests : IDisposable
         unclear.Write("newest");
         Assert.Equal("newer", File.ReadAllText(FilePath + ".bad-2"));
         Assert.Equal("old", File.ReadAllText(FilePath + ".bad"));
+    }
+
+    [Fact]
+    public void AnInstallIdThatCannotBeReadIsReplacedForThisRunOnly()
+    {
+        var id = ThisComputer.InstallId(new KeptFile(FilePath));
+        var file = new KeptFile(FilePath);
+        // It cannot be read, but it could be replaced.
+        using (Hold(FileShare.Delete)) Assert.NotEqual(id, ThisComputer.InstallId(file));
+        Assert.Equal(id, ThisComputer.InstallId(new KeptFile(FilePath)));
+
+        File.WriteAllText(FilePath, "no id");
+        var made = ThisComputer.InstallId(new KeptFile(FilePath));
+        Assert.Equal(made, ThisComputer.InstallId(new KeptFile(FilePath)));
     }
 }
 

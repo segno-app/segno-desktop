@@ -9,7 +9,8 @@ public sealed class KeptFile(string path)
     private const int AccessDenied = 5, SharingViolation = 32, LockViolation = 33;
     private static readonly int[] Waits = [5, 10, 20, 40, 80, 160];
 
-    private bool _unread;
+    /// <summary>There is a file with contents that <see cref="Read"/> did not give.</summary>
+    public bool Unread { get; private set; }
 
     /// <summary>Null without a file, and when it cannot be read or <paramref name="parse"/> does not understand it.</summary>
     public T? Read<T>(Func<string, T?> parse) where T : class
@@ -21,7 +22,7 @@ public sealed class KeptFile(string path)
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
         {
             Log.Failed($"reading {Path.GetFileName(path)}", error);
-            _unread = true;
+            Unread = true;
             return null;
         }
     }
@@ -32,8 +33,8 @@ public sealed class KeptFile(string path)
     public void Write(string contents)
     {
         if (Path.GetDirectoryName(path) is { } folder) Directory.CreateDirectory(folder);
-        if (_unread) Patiently(SetAside);
-        _unread = false;
+        if (Unread) Patiently(SetAside);
+        Unread = false;
         var temporary = path + ".tmp";
         using (var file = Patiently(() => File.Create(temporary)))
         {
