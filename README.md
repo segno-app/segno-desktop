@@ -1,6 +1,6 @@
 # Segno desktop
 
-Desktop apps for [Segno](docs/api-v1.md), a self-hosted music server. They browse the albums, artists and playlists on
+Desktop apps for [Segno](https://github.com/segno-app/segno), a self-hosted music server. They browse the albums, artists and playlists on
 your server, play them without gaps, and share one live queue with every other device that is signed in: music that plays
 on one can be paused, skipped or taken over from any other.
 
@@ -17,10 +17,8 @@ Each app is native to its system. What they have in common, everything about Seg
 
 ## Install
 
-**There is no release yet.** Until the first one you can only build the apps yourself. The Segno server will get a public
-repository of its own, which follows later; you need such a server and an account on it.
-
-Each release will have these files, on the [Releases](../../releases) page:
+You need a server with [Segno](https://github.com/segno-app/segno#install) 0.42.0 or newer, and an account on it. The
+[latest release](../../releases/latest) has the apps:
 
 | System | File |
 |---|---|
@@ -37,7 +35,7 @@ Neither Microsoft nor Apple knows who made these files, so both systems warn you
   down to the line about Segno and choose **Open Anyway**. macOS asks once more and wants your password; after that, Segno
   opens like any other app. After an update it can ask again.
 
-A release also has the source code of the playback libraries that the Windows and Mac apps bring along, and
+The release also has the source code of the playback libraries that the Windows and Mac apps bring along, and
 `SHA256SUMS`, the checksums of all files.
 
 ## Build
@@ -190,7 +188,7 @@ as [SECURITY.md](SECURITY.md) says.
 | [docs/requirements.md](docs/requirements.md) | What the core and the apps must do, numbered and testable |
 | [docs/architecture.md](docs/architecture.md) | How the core and the apps are built, and why |
 | [docs/design-guide.md](docs/design-guide.md) | The look and words all apps share, and where they differ and why |
-| [docs/api-v1.md](docs/api-v1.md) | Segno's API, copied byte for byte from the Segno server. Never edited here |
+| [docs/api-v1.md](docs/api-v1.md) | Segno's API, copied byte for byte from [the server's repository](https://github.com/segno-app/segno/blob/main/docs/api/api-v1.md). Never edited here |
 | [CHANGELOG.md](CHANGELOG.md) | What is new in each version |
 | [SECURITY.md](SECURITY.md) | How to report a security problem |
 | [AGENTS.md](AGENTS.md) | The rules for work on this repository, for people and agents |

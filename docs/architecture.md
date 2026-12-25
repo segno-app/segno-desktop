@@ -471,7 +471,7 @@ have it too, because they are parts of the apps. A release of the apps has the t
 `segno-client` has its own, in `segno-client/Cargo.toml`, so that another project can use the core at a fixed version:
 
 ```toml
-segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segno-client-v0.2.0" }
+segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segno-client-v0.3.0" }
 ```
 
 - It goes up with a change to `segno-client/` that others should get: at the latest with the next release of the apps, if

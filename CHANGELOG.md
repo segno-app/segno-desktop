@@ -3,7 +3,7 @@
 All three apps share one version number. Each entry says which of them it is about, unless it is all.
 The number in `Cargo.toml` is raised to that of the next release just before it.
 
-## 0.4.0 (not released yet)
+## 0.4.0
 
 The first public version of Segno for Linux, Windows and Mac.
 
@@ -11,6 +11,8 @@ The first public version of Segno for Linux, Windows and Mac.
 - Play without a gap between the songs of an album, with the loudness values of your server.
 - One live queue for all your devices: see what plays, take it over, or play on another one.
 - DJs, ratings, and earlier queues to go on with.
+
+It needs a server with [Segno](https://github.com/segno-app/segno) 0.42.0 or newer.
 
 **Known limits**
 
