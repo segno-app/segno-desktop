@@ -105,6 +105,10 @@ enum Words {
     case .segnoDidNotAnswer: "Segno did not answer"
     case .refused(let why): of(why)
     case .queueChanged: "The queue changed meanwhile, so nothing was done"
+    case .notAdded(.noAnswer): of(read: ReadError.NoAnswer)
+    case .notAdded(.gone): of(read: ReadError.Gone)
+    case .notAdded(.failed): of(read: ReadError.Failed)
+    case .notAdded(.empty): "There are no songs in it."
     case .nothingToPlay: "None of these songs is in the library any more"
     case .didNotStart: "The song did not start"
     case .brokeOff: "The connection broke off, so the music is paused"

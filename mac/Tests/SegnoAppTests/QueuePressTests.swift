@@ -62,48 +62,67 @@ struct QueuePressTests {
   @Test("what is dragged from the library is inserted where it was dropped")
   func drops() async throws {
     try await say(.sample(state: .paused))
-    core.library.withLock {
-      var songs = ["a", "b", "c"].map { Song.sample($0) }
-      songs[2].disc = 2
-      $0.pages["al"] = AlbumPage(album: .sample("al"), songs: songs)
-    }
     let ids = music.queue.rows.ids
-    let at = { (songs: [String]) in
-      self.said(.insert(songs: .ids(ids: songs), at: 1, before: "s1", after: "s2"))
+    let at = { (songs: Songs) in self.said(.insert(songs: songs, at: 1, before: "s1", after: "s2")) }
+    let drops: [(MusicDrag, Songs)] = [
+      (.album("al"), .album(id: "al")), (.songs(["x", "x"]), .ids(ids: ["x", "x"])),
+      (.disc(album: "al", number: 2), .disc(albumId: "al", number: 2)), (.playlist("p"), .playlist(id: "p")),
+      (.artist("ar"), .artist(id: "ar", order: .discography, shuffle: false)),
+    ]
+    // None waits for the one before: the core keeps the order.
+    for (drag, _) in drops { #expect(music.drop([drag], before: ids[1])) }
+    #expect(asked.all == drops.map { at($0.1) })
+    #expect(music.drop([.songs([])], before: nil) && asked.all.count == drops.count)
+    // One comes before an edit that waits, and the next ones stay behind it.
+    music.queue.giveUp()
+    music.queue.remove([ids[0]])
+    #expect(music.drop([.album("al")], before: nil))
+    music.addToQueue(["y"])
+    music.playNext(album: "al")
+    #expect(asked.all.count == drops.count + 1)
+    music.queue.giveUp()
+    #expect(
+      asked.all.suffix(3) == [
+        said(.insert(songs: .album(id: "al"), at: 3, before: "s3", after: nil)), said(.append(songs: .ids(ids: ["y"]))),
+        said(.playNext(songs: .album(id: "al"))),
+      ])
+  }
+
+  @Test("an album that cannot be read is said, and only what waited for it goes on")
+  func notAdded() async throws {
+    try await say(.sample(state: .paused))
+    let ids = music.queue.rows.ids
+    music.addToQueue(album: "gone")
+    music.addToQueue(["n"])
+    // To the end, so after both.
+    music.move(queued: [ids[0]], before: nil)
+    #expect(asked.all.count == 2)
+    let words: [(AddFailure, String)] = [
+      (.gone, Words.of(read: ReadError.Gone)), (.noAnswer, Words.of(read: ReadError.NoAnswer)),
+      (.empty, "There are no songs in it."),
+    ]
+    for (why, words) in words {
+      hear(.notice(notice: .notAdded(why: why)))
+      #expect(try await eventually { music.said?.words == words })
+      // The song is still on its way.
+      #expect(asked.all.count == 2)
     }
-    for (count, drag, press) in [
-      (1, MusicDrag.songs(["x", "x"]), at(["x", "x"])), (3, .album("al"), at(["a", "b", "c"])),
-      (5, .disc(album: "al", number: 2), at(["c"])), (7, .disc(album: "al", number: 1), at(["a", "b"])),
-      (
-        8, .artist("ar"),
-        said(.insert(songs: .artist(id: "ar", order: .discography, shuffle: false), at: 1, before: "s1", after: "s2"))
-      ),
-    ] {
-      #expect(music.drop([drag], before: ids[1]))
-      #expect(try await eventually { asked.all.last == press }, "\(count): \(drag)")
-      // The next one waits for these songs.
+    music.queue.follow(.sample(["s1", "s2", "s3", "n"]), at: nil)
+    #expect(asked.all.last == said(.move(indices: [0], songIds: ["s1"], to: 3)))
+  }
+
+  @Test("the core gives up the album it reads when the Mac sleeps or the app ends: an edit that waited goes out before")
+  func editBeforeTheEnd() async throws {
+    try await say(.sample(state: .paused))
+    let move = said(.move(indices: [0], songIds: ["s1"], to: 2))
+    for (last, end) in [("sleep 2000", { $0.sleep() }), (move, { _ = $0.end() })] as [(String, (Music) -> Void)] {
+      music.addToQueue(album: "al")
+      music.move(queued: [music.queue.rows.ids[0]], before: nil)
+      #expect(asked.all.last == said(.append(songs: .album(id: "al"))))
+      end(music)
+      #expect(asked.all.contains(move) && asked.all.last == last)
       music.queue.giveUp()
     }
-    // An album without songs has nothing to insert.
-    core.library.withLock { $0.pages["empty"] = AlbumPage(album: .sample("empty"), songs: []) }
-    #expect(music.drop([.album("empty")], before: nil) && music.drop([.songs(["y"])], before: ids[1]))
-    // Either may come first.
-    #expect(try await eventually { asked.all.contains("album empty") && asked.all.contains(at(["y"])) })
-    music.queue.giveUp()
-    #expect(music.drop([.album("al")], before: ids[1]))
-    #expect(try await eventually { asked.all.last == at(["a", "b", "c"]) })
-    #expect(!asked.all.contains { $0.contains("ids: []") })
-    // Another queue is there before the album is read.
-    let count = asked.all.count
-    #expect(music.drop([.album("al")], before: ids[1]))
-    var other = Live.sample(state: .paused)
-    other.queue?.id = "r"
-    music.follow(other)
-    #expect(try await eventually { music.said?.words == Words.of(.queueChanged) })
-    #expect(asked.all.dropFirst(count) == ["album al"])
-    // A song that is gone says so.
-    #expect(music.drop([.album("gone")], before: nil))
-    #expect(try await eventually { music.said?.words == Words.of(read: ReadError.Gone) })
   }
 
   @Test("a drop on Now Playing, and Play Next, go right after the current song")

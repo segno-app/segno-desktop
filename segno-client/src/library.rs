@@ -26,6 +26,7 @@ use crate::{
     driver::Input,
     files::Kept as KeptFile,
     http::{Code, Error, Http},
+    machine::{edit::Songs, lane::AddFailure},
 };
 
 /// `limits.pageSize` of the contract's examples. Segno answers a larger wish with an error, a smaller one always.
@@ -49,6 +50,24 @@ pub enum ReadError {
     Gone,
     #[error("Segno refused or answered something else")]
     Failed,
+}
+
+fn album_path(id: &str) -> String {
+    format!("albums/{id}?include=songs")
+}
+
+fn playlist_path(id: &str) -> String {
+    format!("playlists/{id}?include=songs")
+}
+
+impl From<ReadError> for AddFailure {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::NoAnswer => Self::NoAnswer,
+            ReadError::Gone => Self::Gone,
+            ReadError::Failed => Self::Failed,
+        }
+    }
 }
 
 impl From<Error> for ReadError {
@@ -644,7 +663,7 @@ impl Library {
     }
 
     pub fn album(&self, id: &str) -> Reading<Arc<AlbumPage>> {
-        let path = format!("albums/{id}?include=songs");
+        let path = album_path(id);
         self.read(async move |library| library.get(&path).await)
     }
 
@@ -654,8 +673,25 @@ impl Library {
     }
 
     pub fn playlist(&self, id: &str) -> Reading<Arc<PlaylistPage>> {
-        let path = format!("playlists/{id}?include=songs");
+        let path = playlist_path(id);
         self.read(async move |library| library.get(&path).await)
+    }
+
+    /// Which songs go into the queue for an album, one of its discs or a playlist.
+    pub(crate) async fn song_ids(&self, of: &Songs) -> Result<Vec<String>, Error> {
+        let ids = |songs: &[Arc<Song>]| songs.iter().map(|song| song.id.clone()).collect();
+        Ok(match of {
+            Songs::Ids(ids) => ids.clone(),
+            Songs::Album(id) => ids(&self.get::<AlbumPage>(&album_path(id)).await?.songs),
+            Songs::Disc { album_id, number } => {
+                let page = self.get::<AlbumPage>(&album_path(album_id)).await?;
+                let on_disc = page.songs.iter().filter(|song| song.disc.unwrap_or(1).max(1) == *number);
+                on_disc.map(|song| song.id.clone()).collect()
+            }
+            Songs::Playlist(id) => ids(&self.get::<PlaylistPage>(&playlist_path(id)).await?.songs),
+            // Segno adds an artist's albums by itself.
+            Songs::Artist { .. } => Vec::new(),
+        })
     }
 
     /// The DJs, in Segno's order (§10.1).

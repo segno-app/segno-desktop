@@ -54,6 +54,7 @@ tries it by hand or by ear.
 | REQ-CON-10 | C, A | Queue edits (add, play next, insert, remove, move) go to Segno with their index guards. When the list changed meanwhile, nothing is moved or removed by mistake: the app takes the new list and makes an insert, a removal or a move once more for the songs and the place that were meant. When these cannot be found, it says that the edit did not happen. | T, S |
 | REQ-CON-11 | C, A | A press that Segno refuses says why in one line. What is known to be impossible is not offered. | T, V |
 | REQ-CON-12 | C | Previous starts the song again after more than 3 s or on the first song, and otherwise goes back one song, here as everywhere (§7.9.5). | T |
+| REQ-CON-13 | C, A | **What is added to the queue goes to Segno in the order in which the user added it**, however long each takes to read. Songs of an album, a disc or a playlist are read at once, a few of them at a time, each for up to 10 s. When one cannot be read or has no songs, the app says so, and the next ones go on. A drop at the end stays at the end. What still waits when the user starts a new queue, plays something else, goes back to an earlier queue, signs out or closes the app, or when the computer sleeps, is not added later. When another device starts another queue, a drop between songs ends with a message, and Add to Queue and Play Next go to the queue that is live then. Pause and Next change none of this, and a removal or a move waits for an addition only when the place of that one depends on it. | T |
 
 ## 4. Playing on this computer
 

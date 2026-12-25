@@ -9,19 +9,56 @@ import SegnoClient
 ///
 /// A move or removal names places in the list as Segno has it. The core finds them again when somebody else was first, but
 /// it knows only songs: of two that are alike it cannot tell which one was meant. So one edit is on its way at a time, and
-/// the next one waits until Segno shows it, or the songs that were added before it.
+/// the next one waits until Segno shows it, or the songs that were added before it. Additions need not wait for each
+/// other: the core keeps their order, also when it has to read an album first (REQ-CON-13). While it reads one, an edit
+/// goes out before it, unless the place of the album depends on that.
 @MainActor @Observable
 final class LiveQueue {
   /// By then the core has said what became of a press (REQ-CON-06).
   nonisolated static let longestAnswer: Duration = .seconds(11)
+  /// So long the core tries to read the songs of an album or a playlist.
+  nonisolated static let longestSongs: Duration = .seconds(10)
   /// Songs that just came are read by then, if they can be.
   nonisolated static let longestRead: Duration = .seconds(1)
 
-  /// What names places in the list, here by `QueueSong.id`.
+  /// What names places in the list, here by `QueueSong.id`, and what is added.
   private enum Edit {
     case remove(Set<Int>)
     case move(Set<Int>, before: Int?)
     case insert(Songs, Gap)
+    case append(Songs)
+    case playNext(Songs)
+
+    var songs: Songs? {
+      switch self {
+      case .remove, .move: nil
+      case .insert(let songs, _), .append(let songs), .playNext(let songs): songs
+      }
+    }
+  }
+
+  /// On their way to Segno.
+  private struct Addition {
+    /// Where it was dropped. Nil for Play Next, whose place Segno finds.
+    let gap: Gap?
+    /// Nil when only the core or Segno knows them.
+    let songs: Set<String>?
+    /// The core reads them first.
+    let isRead: Bool
+
+    init(_ edit: Edit, _ songs: Songs) {
+      gap =
+        switch edit {
+        case .insert(_, let gap): gap
+        case .append: Gap(queueID: nil, after: nil, before: nil)
+        case .remove, .move, .playNext: nil
+        }
+      switch songs {
+      case .ids(let ids): (self.songs, isRead) = (Set(ids), false)
+      case .artist: (self.songs, isRead) = (nil, false)
+      case .album, .disc, .playlist: (self.songs, isRead) = (nil, true)
+      }
+    }
   }
 
   /// Where something was dropped, between two songs. Without a queue it fits any: the core makes one for the first songs.
@@ -49,8 +86,7 @@ final class LiveQueue {
   @ObservationIgnored private var told: [QueueSong] = []
   /// On its way to Segno.
   @ObservationIgnored private var sentEdit: Edit?
-  /// Songs on their way to Segno. Nil for an artist's, which only Segno knows.
-  @ObservationIgnored private var adds: [Set<String>?] = []
+  @ObservationIgnored private var adds: [Addition] = []
   /// Shown already, and sent one after the other when nothing else is on its way.
   @ObservationIgnored private var held: [Edit] = []
   @ObservationIgnored private var songs: [String: Song] = [:]
@@ -97,7 +133,7 @@ final class LiveQueue {
         let known = Set(told.map(\.id))
         let list = entries(items, albumIDs, among: told)
         let new = Set(list.lazy.filter { !known.contains($0.id) }.map(\.songID))
-        if !new.isEmpty, let add = adds.firstIndex(where: { $0?.isDisjoint(with: new) != true }) {
+        if !new.isEmpty, let add = adds.firstIndex(where: { $0.songs?.isDisjoint(with: new) != true }) {
           adds.remove(at: add)
         }
         if let edit = sentEdit, after(edit, list) == list { sentEdit = nil }
@@ -138,6 +174,22 @@ final class LiveQueue {
   func giveUp() {
     guard sentEdit != nil || !adds.isEmpty else { return }
     (sentEdit, adds) = (nil, [])
+    show()
+    sendHeld()
+  }
+
+  /// The core could not read the songs of the first one that it had to read. The others go on.
+  func notAdded() {
+    guard let add = adds.firstIndex(where: \.isRead) else { return }
+    adds.remove(at: add)
+    show()
+    sendHeld()
+  }
+
+  /// The core lets go of what it still reads, and says nothing of it. No edit has to wait for that.
+  func letGo() {
+    guard !adds.isEmpty else { return }
+    adds = []
     show()
     sendHeld()
   }
@@ -210,7 +262,7 @@ final class LiveQueue {
   private func after(_ edit: Edit, _ list: [QueueSong]) -> [QueueSong] {
     switch edit {
     // Which rows these will be only Segno knows.
-    case .insert: return list
+    case .insert, .append, .playNext: return list
     case .remove(let ids): return list.filter { !ids.contains($0.id) }
     case .move(let ids, let target):
       guard let move = BlockMove(ids, before: target, in: list.map(\.id)) else { return list }
@@ -237,14 +289,16 @@ final class LiveQueue {
   /// The songs are found again by their identity: their places may be others now.
   private func sendHeld() {
     var isLost = false
-    while adds.isEmpty, sentEdit == nil, !held.isEmpty {
-      let edit = held.removeFirst()
+    while sentEdit == nil, let edit = held.first, !waits(edit) {
+      held.removeFirst()
       guard let made = press(for: edit) else {
         if !hasPlace(edit) { isLost = true }
         continue
       }
-      if case .insert = edit {
-        add(made)
+      if let songs = edit.songs {
+        adds.append(Addition(edit, songs))
+        waitForAnswer()
+        press(made)
         continue
       }
       let list = after(edit, told)
@@ -262,18 +316,52 @@ final class LiveQueue {
     if isLost { lost() }
   }
 
+  /// For songs that will be there with Segno's next answer, or for those whose place would be another one after this edit.
+  private func waits(_ edit: Edit) -> Bool {
+    guard edit.songs == nil, let first = adds.first else { return false }
+    // Whatever was added after one that is read waits for it in the core.
+    guard first.isRead else { return true }
+    let list = after(edit, told).map(\.id)
+    return adds.contains { $0.gap.map { !stays($0, after: edit, list) } ?? false }
+  }
+
+  /// The core, which knows only the songs beside it, still finds this gap when the edit has made this list.
+  private func stays(_ gap: Gap, after edit: Edit, _ list: [Int]) -> Bool {
+    let now = told.map(\.id)
+    switch edit {
+    case .insert, .append, .playNext: return true
+    case .remove(let ids):
+      // One song beside it is not enough: the same two may follow each other somewhere else too.
+      return gap.before == nil || ![gap.before, gap.after].contains { $0.map(ids.contains) ?? false }
+    case .move(_, before: gap.before):
+      // Also when one of them is beside the gap already.
+      return false
+    case .move(let ids, _):
+      // The end stays the end, but what is moved there comes after the songs that were added before.
+      guard let before = gap.before else { return list.last == now.last || list.last.map(ids.contains) != true }
+      let isSame = { (beside: ([Int]) -> Int?) in beside(list) == beside(now) }
+      return isSame { list in list.firstIndex(of: before).flatMap { $0 > 0 ? list[$0 - 1] : nil } }
+        && isSame { list in
+          guard let after = gap.after else { return list.first }
+          return list.firstIndex(of: after).flatMap { $0 + 1 < list.count ? list[$0 + 1] : nil }
+        }
+    }
+  }
+
   /// What has none can not be done any more. A removal has nothing left to do then.
   private func hasPlace(_ edit: Edit) -> Bool {
     switch edit {
     case .remove, .move(_, before: nil): true
     case .move(_, before: let target): told.contains { $0.id == target }
-    case .insert: press(for: edit) != nil
+    case .insert, .append, .playNext: press(for: edit) != nil
     }
   }
 
   /// Nil when nothing is left to do, or no place for it.
   private func press(for edit: Edit) -> Press? {
     switch edit {
+    case .append(let songs): return .append(songs: songs)
+    case .playNext(let songs): return .playNext(songs: songs)
     case .remove(let ids):
       let indices = told.indices.filter { ids.contains(told[$0].id) }
       guard !indices.isEmpty else { return nil }
@@ -294,25 +382,26 @@ final class LiveQueue {
     }
   }
 
-  /// `press` puts songs into this queue, wherever Segno finds the place for them.
-  func add(_ press: Press) {
-    switch press {
-    case .append(let songs), .playNext(let songs), .insert(let songs, _, _, _):
-      if case .ids(let ids) = songs {
-        if !ids.isEmpty { adds.append(Set(ids)) }
-      } else {
-        adds.append(nil)
-      }
-      if !adds.isEmpty { waitForAnswer() }
-    default: break
-    }
-    self.press(press)
+  /// To the end.
+  func append(_ songs: Songs) { add(.append(songs), songs) }
+
+  /// Right after the current song, which Segno knows best.
+  func playNext(_ songs: Songs) { add(.playNext(songs), songs) }
+
+  /// Behind every edit that waits: a song may be on its way to the end.
+  private func add(_ edit: Edit, _ songs: Songs) {
+    if case .ids(let ids) = songs, ids.isEmpty { return }
+    if !held.isEmpty { return make(edit) }
+    adds.append(Addition(edit, songs))
+    waitForAnswer()
+    if let press = press(for: edit) { self.press(press) }
   }
 
   private func waitForAnswer() {
+    let longest = Self.longestAnswer + Self.longestSongs * adds.count(where: \.isRead)
     patience?.cancel()
     patience = Task { [weak self, wait] in
-      do { try await wait(Self.longestAnswer) } catch { return }
+      do { try await wait(longest) } catch { return }
       self?.giveUp()
     }
   }

@@ -139,6 +139,8 @@ fn edit(edit: &Edit) -> Value {
         Songs::Artist { id, order, shuffle } => {
             json!({ "artistId": id, "order": artist_order(*order), "shuffle": shuffle })
         }
+        // Never sent: the machine asks for their songs first.
+        Songs::Album(_) | Songs::Disc { .. } | Songs::Playlist(_) => json!({}),
     };
     body["op"] = op.into();
     if let Edit::Insert { place, .. } = edit {

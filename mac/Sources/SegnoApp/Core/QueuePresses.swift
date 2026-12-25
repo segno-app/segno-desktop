@@ -25,8 +25,8 @@ extension Music {
       move(queued: queued, before: target)
       return true
     }
-    guard let drag = MusicDrag.fromLibrary(drags) else { return false }
-    insert(drag, queue.gap(before: target))
+    guard let songs = MusicDrag.fromLibrary(drags)?.songs else { return false }
+    queue.insert(songs, at: queue.gap(before: target))
     return true
   }
 
@@ -34,31 +34,6 @@ extension Music {
   @discardableResult
   func dropToPlayNext(_ drags: [MusicDrag]) -> Bool {
     drop(drags, before: queue.next(without: MusicDrag.queueSongs(drags)))
-  }
-
-  /// Segno puts songs into a queue, not albums, so they are read first.
-  private func insert(_ drag: MusicDrag, _ gap: LiveQueue.Gap) {
-    if case .artist(let id) = drag {
-      return queue.insert(.artist(id: id, order: .discography, shuffle: false), at: gap)
-    }
-    Task {
-      do {
-        queue.insert(.ids(ids: try await songIDs(of: drag)), at: gap)
-      } catch {
-        say(Words.of(read: error))
-      }
-    }
-  }
-
-  private func songIDs(of drag: MusicDrag) async throws -> [String] {
-    switch drag {
-    case .songs(let ids): ids
-    case .album(let id): try await core.album(id: id).songs.map(\.id)
-    case .disc(let id, let number):
-      try await core.album(id: id).songs.filter { max(1, $0.disc ?? 1) == number }.map(\.id)
-    case .playlist(let id): try await core.playlist(id: id).songs.map(\.id)
-    case .queue, .artist: []
-    }
   }
 
   // MARK: Queues

@@ -347,31 +347,28 @@ struct LiveQueueTests {
     #expect(lost.all.count == 2 && shown == "c")
   }
 
-  @Test("without a queue, songs that are dropped one after the other all arrive in the one that is made")
+  @Test("without a queue, songs that are dropped one after the other are for the one that is made")
   func dropsWithoutQueue() {
     queue.follow(nil, at: nil)
     let gap = queue.gap(before: nil)
     let arrivals = queue.arrivals
-    for song in ["a", "b", "c"] { queue.insert(.ids(ids: [song]), at: gap) }
-    let insert = { (song: String, index: UInt32, before: String?) in
-      self.press(.insert(songs: .ids(ids: [song]), at: index, before: before, after: nil))
+    func insert(_ song: String, _ index: UInt32, _ before: String?) -> String {
+      press(.insert(songs: .ids(ids: [song]), at: index, before: before, after: nil))
     }
-    #expect(asked.all == [insert("a", 0, nil)])
+    // All are for the end, and the core finds it.
+    for song in ["a", "b"] { queue.insert(.ids(ids: [song]), at: gap) }
+    #expect(asked.all == [insert("a", 0, nil), insert("b", 0, nil)])
     follow("", id: "n")
-    #expect(asked.all.count == 1 && queue.arrivals == arrivals + 1)
+    #expect(asked.all.count == 2 && queue.arrivals == arrivals + 1)
     follow("a", id: "n")
-    #expect(asked.all.last == insert("b", 1, "a"))
-    // Read only now.
-    queue.insert(.ids(ids: ["d"]), at: gap)
+    queue.insert(.ids(ids: ["c"]), at: gap)
+    #expect(asked.all.last == insert("c", 1, "a") && lost.all.isEmpty)
+    // What comes after them waits for all.
+    queue.remove([ids[0]])
     follow("ab", id: "n")
+    #expect(asked.all.count == 3)
     follow("abc", id: "n")
-    #expect(asked.all.dropFirst(2) == [insert("c", 2, "b"), insert("d", 3, "c")] && lost.all.isEmpty)
-    // With its first songs at once.
-    queue.follow(nil, at: nil)
-    queue.insert(.ids(ids: ["a"]), at: gap)
-    queue.insert(.ids(ids: ["b"]), at: gap)
-    follow("a", id: "m")
-    #expect(asked.all.last == insert("b", 1, "a") && lost.all.isEmpty)
+    #expect(asked.all.last == press(.remove(indices: [0], songIds: ["a"])) && lost.all.isEmpty)
   }
 
   @Test("a move past a song that is alike shows, and nothing waits for it")
@@ -496,11 +493,111 @@ struct LiveQueueTests {
     #expect(ids == after)
   }
 
+  @Test("while an album is read, only an edit that its place depends on waits for it")
+  func editsWhileAnAlbumIsRead() {
+    let before = ids
+    let album = Songs.album(id: "al")
+    let (middle, start, end) = (queue.gap(before: before[2]), queue.gap(before: before[0]), queue.gap(before: nil))
+    // "abcabc", dropped before the first c.
+    let cases: [(String, () -> Void, () -> Void, Bool)] = [
+      ("a removal", { self.queue.append(album) }, { self.queue.remove([before[5]]) }, false),
+      (
+        "with a song behind the album",
+        {
+          self.queue.append(album)
+          self.queue.append(.ids(ids: ["d"]))
+        },
+        { self.queue.remove([before[0]]) }, false
+      ),
+      (
+        "not beside it", { self.queue.insert(album, at: middle) }, { self.queue.remove([before[0], before[3]]) }, false
+      ),
+      // Another b and c follow each other further on.
+      ("the one before it", { self.queue.insert(album, at: middle) }, { self.queue.remove([before[1]]) }, true),
+      ("the one after it", { self.queue.insert(album, at: middle) }, { self.queue.remove([before[2]]) }, true),
+      ("the last one", { self.queue.insert(album, at: end) }, { self.queue.remove([before[5]]) }, false),
+      ("the first one goes", { self.queue.insert(album, at: start) }, { self.queue.remove([before[0]]) }, true),
+      (
+        "elsewhere", { self.queue.insert(album, at: middle) }, { self.queue.move([before[5]], before: before[4]) },
+        false
+      ),
+      (
+        "to the gap", { self.queue.insert(album, at: middle) }, { self.queue.move([before[5]], before: before[2]) },
+        true
+      ),
+      (
+        "a neighbour", { self.queue.insert(album, at: middle) }, { self.queue.move([before[2]], before: before[5]) },
+        true
+      ),
+      (
+        "to the start", { self.queue.insert(album, at: start) }, { self.queue.move([before[5]], before: before[0]) },
+        true
+      ),
+      ("to the end", { self.queue.append(album) }, { self.queue.move([before[0]], before: nil) }, true),
+      // The group has the song beside the gap in it.
+      (
+        "a group to the end", { self.queue.append(album) }, { self.queue.move([before[0], before[5]], before: nil) },
+        true
+      ),
+      (
+        "a group to the gap", { self.queue.insert(album, at: middle) },
+        { self.queue.move([before[1], before[4]], before: before[2]) }, true
+      ),
+      (
+        "from the end", { self.queue.insert(album, at: end) }, { self.queue.move([before[5]], before: before[0]) },
+        false
+      ),
+      ("Play Next", { self.queue.playNext(album) }, { self.queue.move([before[5]], before: before[2]) }, false),
+    ]
+    for (name, add, edit, waits) in cases {
+      add()
+      let count = asked.all.count
+      edit()
+      #expect(asked.all.count == count + (waits ? 0 : 1), "\(name)")
+      // The Mac goes to sleep: the core gives the album up.
+      queue.letGo()
+      #expect(asked.all.count == count + 1, "\(name)")
+      queue.giveUp()
+      #expect(ids == before, "\(name)")
+    }
+  }
+
+  @Test("a song that is added after a move to the end comes after it, also while that one waits")
+  func addedAfterAMove() {
+    let before = ids
+    queue.append(.album(id: "al"))
+    queue.move([before[0]], before: nil)
+    queue.append(.ids(ids: ["f"]))
+    #expect(asked.all.count == 1)
+    follow("abcabcde", at: 1)
+    #expect(asked.all.dropFirst() == [press(.move(indices: [0], songIds: ["a"], to: 7))])
+    follow("bcabcdea", at: 0)
+    #expect(asked.all.dropFirst(2) == [press(.append(songs: .ids(ids: ["f"])))])
+  }
+
+  @Test("a removal and the album that is read may arrive in either order")
+  func eitherFirst() {
+    for lists in [["bcabc", "bcabcde"], ["abcabcde", "bcabcde"], ["bcabcde"]] {
+      follow("abcabc", id: lists[0] + "\(lists.count)")
+      let id = lists[0] + "\(lists.count)"
+      let before = ids
+      queue.append(.album(id: "al"))
+      queue.remove([before[0]])
+      for list in lists { follow(list, id: id) }
+      #expect(shown == "bcabcde" && Array(ids.prefix(5)) == Array(before.dropFirst()), "\(lists)")
+      // Nothing is waited for any more.
+      let count = asked.all.count
+      queue.remove([ids[0]])
+      #expect(asked.all.count == count + 1, "\(lists)")
+    }
+    #expect(lost.all.isEmpty)
+  }
+
   @Test("they are sent as well when the songs were refused, or nothing is heard of them")
   func editsAfterRefusedSongs() async throws {
     let before = ids
     let remove = press(.remove(indices: [0], songIds: ["a"]))
-    queue.add(.append(songs: .artist(id: "ar", order: .discography, shuffle: false)))
+    queue.append(.artist(id: "ar", order: .discography, shuffle: false))
     queue.remove([before[0]])
     #expect(asked.all.count == 1 && shown == "bcabc")
     queue.giveUp()
@@ -509,7 +606,7 @@ struct LiveQueueTests {
     queue.giveUp()
     #expect(ids == before)
 
-    queue.add(.playNext(songs: .ids(ids: ["d"])))
+    queue.playNext(.ids(ids: ["d"]))
     queue.remove([before[0]])
     #expect(asked.all.count == 3)
     #expect(try await eventually { waits.all == [LiveQueue.longestAnswer] })
@@ -529,9 +626,10 @@ struct LiveQueueTests {
 
   @Test("no songs are nothing to wait for")
   func nothingAdded() {
-    queue.add(.append(songs: .ids(ids: [])))
+    queue.append(.ids(ids: []))
+    #expect(asked.all.isEmpty)
     queue.remove([ids[0]])
-    #expect(asked.all.count == 2)
+    #expect(asked.all.count == 1)
   }
 }
 

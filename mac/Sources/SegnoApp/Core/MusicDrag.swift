@@ -12,6 +12,18 @@ enum MusicDrag: Codable, Hashable {
   case artist(String)
   case playlist(String)
   case songs([String])
+
+  /// What it brings from the library. The core reads the songs of an album, a disc or a playlist.
+  var songs: Songs? {
+    switch self {
+    case .queue: nil
+    case .album(let id): .album(id: id)
+    case .disc(let id, let number): .disc(albumId: id, number: number)
+    case .artist(let id): .artist(id: id, order: .discography, shuffle: false)
+    case .playlist(let id): .playlist(id: id)
+    case .songs(let ids): .ids(ids: ids)
+    }
+  }
 }
 
 extension MusicDrag: Transferable {

@@ -128,9 +128,21 @@ impl QueueList {
     }
 
     /// An edit made for this list, for the one there is now.
-    fn again(&self, edit: &Edit, now: &Self) -> Option<Edit> {
+    pub(super) fn again(&self, edit: &Edit, now: &Self) -> Option<Edit> {
         self.is_of(&now.queue_id).then(|| edit.again(&self.items, &now.items)).flatten()
     }
+}
+
+/// Why something was not added to the queue: its songs could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddFailure {
+    NoAnswer,
+    /// It is not in the library any more.
+    Gone,
+    /// Segno answered something else.
+    Failed,
+    /// There are no songs in it.
+    Empty,
 }
 
 /// One line for the user. The app has the words.
@@ -149,6 +161,8 @@ pub enum Notice {
     Refused(Code),
     /// The queue changed meanwhile, so the edit or the picked song no longer fits.
     QueueChanged,
+    /// This was not added to the queue. What was added after it is.
+    NotAdded(AddFailure),
     /// Every song of it is gone from the library.
     NothingToPlay,
     /// No sound came in time.
@@ -292,6 +306,11 @@ impl Lane {
     /// A new queue is on its way.
     pub fn makes_queue(&self) -> bool {
         self.entries.iter().any(|entry| entry.press == Press::New)
+    }
+
+    /// Songs are on their way into the queue.
+    pub fn is_adding(&self) -> bool {
+        self.entries.iter().any(|entry| matches!(&entry.press, Press::Edit(edit) if edit.adds()))
     }
 
     /// The device that the music is on its way to, by the newest press for that.

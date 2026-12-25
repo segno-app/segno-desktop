@@ -147,14 +147,13 @@ final class MusicTests {
     core.library.withLock { $0.pages["al1"] = page(.sample("al1")) }
     music.play(album: "al1", from: 3, at: 58_000)
     music.playNext(album: "al1")
-    #expect(try await eventually { asked.all.count == 3 })
     music.addToQueue(["s9"])
     music.pause()
     func said(_ press: Press) -> String { "\(press)" }
     #expect(
       asked.all == [
-        said(.load(what: .album(id: "al1"), index: 3, positionMs: 58_000)), "album al1",
-        said(.playNext(songs: .ids(ids: ["s1", "s2"]))), said(.append(songs: .ids(ids: ["s9"]))), said(.pause),
+        said(.load(what: .album(id: "al1"), index: 3, positionMs: 58_000)), said(.playNext(songs: .album(id: "al1"))),
+        said(.append(songs: .ids(ids: ["s9"]))), said(.pause),
       ])
   }
 
@@ -286,11 +285,11 @@ final class MusicTests {
 
   /// A press that cannot be done is not lost in silence, and is said once.
   @Test func anAlbumThatCannotBeReadIsSaid() async throws {
-    core.library.withLock { $0.error = .NoAnswer }
-    music.addToQueue(album: "al1")
+    let failed = Update.notice(notice: .notAdded(why: .noAnswer))
+    ear?.update(update: failed)
     #expect(try await eventually { music.said != nil })
     let first = try #require(music.said)
-    music.addToQueue(album: "al1")
+    ear?.update(update: failed)
     #expect(try await eventually { music.said != first })
     // The time of the first one is over, not that of the second.
     music.heard(first)

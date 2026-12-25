@@ -355,6 +355,14 @@ write is made from the difference.
   still there, a removal or a move with the songs that were meant, also when one of them is in the list twice. What cannot
   be found for certain is reported as not done (REQ-CON-10). An addition without a live queue makes an empty one (`new`)
   and is sent again. It does not start music (REQ-P-05).
+- **Additions keep their order** (REQ-CON-13). Segno takes songs, not albums or playlists, so the core reads those:
+  `Songs::Album`, `Disc` and `Playlist`. An app presses at once with what the user chose and reads nothing itself. An
+  addition that has to be read waits in `Adding`, and so does every later one, also a single song. The answers may come in
+  any order. The first one goes out when its songs are known, and the next one after Segno's answer to it, so each has its
+  own 10 s. Its place is found with `Edit::again` from the list that the user saw to the newest one. Without a song after
+  it, a place is the end and stays the end. A failed read is `Notice::NotAdded` with its reason, and names the first
+  addition that was still to be read. It is no answer to a press of the player. What is given up because the user went on
+  (`new`, a load, a switch, sleep, sign-out) says nothing. Other presses do not wait for additions.
 - Shown state is always Segno's. A press only adds a "waiting" mark to its control.
 
 ## 6. The player

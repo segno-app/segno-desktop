@@ -29,7 +29,25 @@ pub enum Edit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Songs {
     Ids(Vec<String>),
-    Artist { id: String, order: ArtistOrder, shuffle: bool },
+    Artist {
+        id: String,
+        order: ArtistOrder,
+        shuffle: bool,
+    },
+    /// Of this one and the next two the songs are read first, see `Adding`.
+    Album(String),
+    /// Songs without a disc are on the first one.
+    Disc {
+        album_id: String,
+        number: u32,
+    },
+    Playlist(String),
+}
+
+impl Songs {
+    pub fn is_read_first(&self) -> bool {
+        matches!(self, Self::Album(_) | Self::Disc { .. } | Self::Playlist(_))
+    }
 }
 
 /// A gap in the queue, as the user saw it.
@@ -53,21 +71,38 @@ impl Place {
     }
 
     /// The same gap in a list that changed: between both neighbours, else at the one that is still there. Of several, the
-    /// nearest.
+    /// nearest. The end stays the end.
     fn find(&self, items: &[String]) -> Option<Self> {
+        if self.after.is_none() {
+            return Some(Self::new(items, items.len()));
+        }
         let gaps: Vec<Self> = (0..=items.len()).map(|at| Self::new(items, at)).collect();
         let nearest = |fits: &dyn Fn(&Self) -> bool| {
             gaps.iter().filter(|gap| fits(gap)).min_by_key(|gap| gap.at.abs_diff(self.at)).cloned()
         };
         nearest(&|gap| gap.before == self.before && gap.after == self.after)
-            .or_else(|| nearest(&|gap| self.after.is_some() && gap.after == self.after))
+            .or_else(|| nearest(&|gap| gap.after == self.after))
             .or_else(|| nearest(&|gap| self.before.is_some() && gap.before == self.before))
     }
 }
 
 impl Edit {
     pub fn adds(&self) -> bool {
-        matches!(self, Self::Append(_) | Self::PlayNext(_) | Self::Insert { .. })
+        self.songs().is_some()
+    }
+
+    /// What it adds.
+    pub fn songs(&self) -> Option<&Songs> {
+        match self {
+            Self::Append(songs) | Self::PlayNext(songs) | Self::Insert { songs, .. } => Some(songs),
+            Self::Remove { .. } | Self::Move { .. } => None,
+        }
+    }
+
+    pub(super) fn set_songs(&mut self, new: Songs) {
+        if let Self::Append(songs) | Self::PlayNext(songs) | Self::Insert { songs, .. } = self {
+            *songs = new;
+        }
     }
 
     /// It names songs or a gap of one queue. The others go to whatever queue is live.
@@ -186,8 +221,9 @@ mod tests {
             ("abcd", 2, "abxd", Some(2)),  // the song after it is gone
             ("abcd", 2, "xy", None),       // both are gone
             ("abcd", 0, "bcd", None),      // it was before the first song, which is gone
-            ("abcd", 4, "abc", None),      // it was after the last song, which is gone
-            ("abcd", 4, "abcdx", Some(4)), // the end moved on
+            ("abcd", 4, "abc", Some(3)),   // the end stays the end: the last song is gone
+            ("abcd", 4, "abcdx", Some(5)), // and here something came after it
+            ("", 0, "ab", Some(2)),        // and here there was nothing yet
             ("abab", 3, "ababx", Some(3)), // the nearest of two alike
         ];
         for (before, at, now, expected) in cases {
@@ -219,7 +255,7 @@ mod tests {
         let cases = [
             ("abcd", 3, 1, "xyabcd", Some((5, 3))), // between a and b
             ("abcd", 3, 0, "xyabcd", Some((5, 2))), // before a, which is no longer the first
-            ("dabc", 0, 3, "dabcx", Some((0, 3))),  // after c
+            ("dabc", 0, 3, "dabcx", Some((0, 4))),  // the end stays the end
             ("abcd", 3, 1, "xyd", None),            // both neighbours are gone
             ("abcd", 2, 1, "xabcd", None),          // it was not made for that list
         ];

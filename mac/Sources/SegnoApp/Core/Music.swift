@@ -117,8 +117,12 @@ final class Music {
     case .colour(let colour): theme.take(colour)
     case .notice(.disliked(let albumID)): confirmDislike(of: albumID)
     case .notice(let notice):
-      // These two are no answer to a press of the player.
-      if case .skipped = notice {} else if notice != .notRated { giveUp() }
+      switch notice {
+      // These are no answer to a press of the player.
+      case .skipped, .notRated: break
+      case .notAdded: queue.notAdded()
+      default: giveUp()
+      }
       say(Words.of(notice))
     case .queues(let queues): self.queues = queues
     }
@@ -322,11 +326,11 @@ final class Music {
   }
 
   func playNext(artist id: String) {
-    queue.add(.playNext(songs: .artist(id: id, order: .discography, shuffle: false)))
+    queue.playNext(.artist(id: id, order: .discography, shuffle: false))
   }
 
   func addToQueue(artist id: String) {
-    queue.add(.append(songs: .artist(id: id, order: .discography, shuffle: false)))
+    queue.append(.artist(id: id, order: .discography, shuffle: false))
   }
 
   /// A search's song: its album from that song on, or the song alone. A later one takes the place of one that still
@@ -361,24 +365,13 @@ final class Music {
     start(.load(what: .songs(ids: songIDs.shuffled(), name: name), index: 0, positionMs: 0))
   }
 
-  func playNext(_ songIDs: [String]) { queue.add(.playNext(songs: .ids(ids: songIDs))) }
+  func playNext(_ songIDs: [String]) { queue.playNext(.ids(ids: songIDs)) }
 
-  func addToQueue(_ songIDs: [String]) { queue.add(.append(songs: .ids(ids: songIDs))) }
+  func addToQueue(_ songIDs: [String]) { queue.append(.ids(ids: songIDs)) }
 
-  func playNext(album id: String) { withSongs(of: id, playNext) }
+  func playNext(album id: String) { queue.playNext(.album(id: id)) }
 
-  func addToQueue(album id: String) { withSongs(of: id, addToQueue) }
-
-  /// Segno puts songs into a queue, not albums, so they are read first.
-  private func withSongs(of albumID: String, _ press: @escaping ([String]) -> Void) {
-    Task {
-      do {
-        press(try await core.album(id: albumID).songs.map(\.id))
-      } catch {
-        say(Words.of(read: error))
-      }
-    }
-  }
+  func addToQueue(album id: String) { queue.append(.album(id: id)) }
 
   // MARK: The core
 
@@ -397,12 +390,15 @@ final class Music {
     Log.note("this Mac is about to sleep")
     // A searched song that still waits for its album would start after the sleep.
     songPlay?.cancel()
+    // Before the core lets go, so that an edit that waited still goes out.
+    queue.letGo()
     if !core.sleep(longestMs: Self.lastWordsMs) { Log.note("Segno did not take the place in time") }
   }
 
   /// From here on nothing the core still says counts. What is returned ends the core, and blocks until it has.
   func end() -> @Sendable () -> Void {
     hasEnded = true
+    queue.letGo()
     return { [core] in
       if !core.quit(longestMs: Self.lastWordsMs) { Log.note("Segno did not confirm the end in time") }
     }

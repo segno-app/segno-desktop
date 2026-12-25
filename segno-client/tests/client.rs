@@ -11,7 +11,11 @@ use segno_client::{
     device::{Device, DeviceKind},
     http::Http,
     library::{AlbumOrder, ReadError},
-    machine::link::{Connection, Why},
+    machine::{
+        edit::{Edit, Songs},
+        lane::Press,
+        link::{Connection, Why},
+    },
     player::{Command, Player},
     secret::Secret,
 };
@@ -181,6 +185,22 @@ impl Segno {
             }
             if request.starts_with(b"PUT /api/v1/albums/al_1/rating ") {
                 return (socket, String::from_utf8(request).unwrap());
+            }
+            reply(socket, "503 No", "", "").await;
+        }
+    }
+
+    /// The next edit of the queue, which waits for its answer.
+    async fn edit(&self) -> (TcpStream, String) {
+        loop {
+            let mut socket = self.connection().await;
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") && !request.starts_with(b"GET ") {
+                assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            if request.contains(r#""op":"#) {
+                return (socket, request);
             }
             reply(socket, "503 No", "", "").await;
         }
@@ -635,4 +655,29 @@ async fn only_segnos_own_401_signs_out() {
         assert!(within(page).await.is_err());
         assert!(matches!(next(&mut updates).await, Update::Connection(Connection::SignedOut)));
     }
+}
+
+/// REQ-CON-13: over the network, with an album that takes longer than the song after it.
+#[tokio::test]
+async fn an_album_goes_into_the_queue_before_the_song_after_it() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    let append = |songs| client.press(Press::Edit(Edit::Append(songs)));
+    append(Songs::Disc { album_id: "al_1".into(), number: 1 });
+    let (album, _) = segno.asked("albums/al_1?include=songs").await;
+    append(Songs::Ids(vec!["so_9".into()]));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let song = |id: &str, disc: &str| {
+        format!(r#"{{"id":"{id}","title":"","artistName":"","durationMs":1000{disc}}}"#)
+    };
+    let songs = [song("a", ""), song("b", r#","disc":1"#), song("c", r#","disc":2"#)].join(",");
+    let page = format!(r#"{{"album":{{"id":"al_1"}},"songs":[{songs}]}}"#);
+    reply(album, "200 OK", "", &page).await;
+    let mut edits = Vec::new();
+    while edits.len() < 2 {
+        let (socket, request) = segno.edit().await;
+        edits.push(request);
+        reply(socket, "200 OK", "", r#"{"outcome":"applied"}"#).await;
+    }
+    assert!(edits[0].contains(r#"["a","b"]"#) && edits[1].contains(r#"["so_9"]"#), "{edits:?}");
 }

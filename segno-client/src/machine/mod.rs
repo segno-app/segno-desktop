@@ -1,5 +1,6 @@
 //! Every rule about the queue, the lease, pauses and colours, as a pure state machine: no clock, network or sound.
 
+mod adding;
 pub mod edit;
 pub mod holder;
 pub mod lane;
@@ -14,13 +15,16 @@ use std::collections::VecDeque;
 
 use crate::{
     api::{
-        Action, CommandAnswer, LastPlayer, LiveView, Queue, QueueCommand, QueueWithSongs, Repeat,
+        Action, CommandAnswer, LastPlayer, LiveView, Outcome, Queue, QueueCommand, QueueWithSongs, Repeat,
         ResumePoint, Time,
     },
     player,
 };
+use adding::Adding;
+pub use adding::ReadId;
+use edit::Songs;
 use holder::{CallId, Grant, Here, Holder, Place, ReadFailure, Sound, Write, WriteFailure};
-use lane::{Failure, Lane, Notice, Press, QueueList};
+use lane::{AddFailure, Failure, Lane, Notice, Press, QueueList};
 use link::{Connection, Link, Why};
 use live::{Anchor, Live, Source};
 use plays::Verdict;
@@ -79,6 +83,11 @@ pub enum Event {
     /// The answer to `Effect::ReadLease`.
     /// `None` without an answer.
     LeaseRead(Option<Box<LiveView>>),
+    /// The answer to `Effect::ReadSongs`.
+    SongsRead {
+        read: ReadId,
+        ids: Result<Vec<String>, AddFailure>,
+    },
     Player(player::Event),
     #[cfg(test)]
     Mistake,
@@ -157,6 +166,11 @@ pub enum Effect {
         call: CallId,
         queue_id: String,
     },
+    /// Reads which songs these are, to add them to the queue.
+    ReadSongs {
+        read: ReadId,
+        of: Songs,
+    },
     Write {
         call: CallId,
         write: Write,
@@ -213,6 +227,10 @@ pub struct Machine {
     holder: Holder,
     /// Presses for Segno that wait until it knows what happened here (REQ-PLY-03).
     held: VecDeque<Held>,
+    /// Before those: what the user added while its songs, or those of something before it, are still read.
+    adding: Adding,
+    /// The queue as Segno answered an edit, until the live view has it too. The next addition is for this one.
+    answered: Option<Box<Queue>>,
     /// Commands for a lease whose answer is still on its way: the push channel can be faster.
     early: Vec<(Steady, QueueCommand, Option<Time>)>,
     stray: Stray,
@@ -262,6 +280,8 @@ impl Machine {
             lane: Lane::new(seed),
             holder: Holder::new(String::new()),
             held: VecDeque::new(),
+            adding: Adding::default(),
+            answered: None,
             early: Vec::new(),
             stray: Stray::No,
             wakes_at: None,
@@ -338,6 +358,7 @@ impl Machine {
                 self.wakes_at = None;
                 self.link(now, link::Event::Woke, &mut effects);
                 self.held.clear();
+                self.adding.clear();
                 self.early.clear();
                 let from = self.lane.slept(now);
                 self.lane(now, from, &mut effects);
@@ -348,6 +369,7 @@ impl Machine {
             }
             Event::LetGo => {
                 self.held.clear();
+                self.adding.clear();
                 self.lane.pause_here();
                 self.hold(&mut effects, |holder, out| holder.let_go(now, out));
             }
@@ -368,6 +390,12 @@ impl Machine {
             }
             Event::Press(press) => self.press(now, press, &mut effects),
             Event::Answer { id, answer } => {
+                if let Ok(CommandAnswer { outcome: Outcome::Applied, queue: Some(queue), .. }) = &answer
+                    && self.lane.owns(&id)
+                    && self.live.queue().is_none_or(|live| is_newer(queue, live))
+                {
+                    self.answered = Some(queue.clone());
+                }
                 let from = self.lane.answer(now, &id, answer);
                 self.lane(now, from, &mut effects);
             }
@@ -389,6 +417,7 @@ impl Machine {
                     effects.push(Effect::ShowLive);
                 }
             }
+            Event::SongsRead { read, ids } => self.adding.answer(read, &ids),
             Event::Player(event) => self.hold(&mut effects, |holder, out| holder.heard(now, &event, out)),
             Event::LeaseRead(Some(view)) => self.lease_read(now, &view, &mut effects),
             Event::LeaseRead(None) if self.stray == Stray::Asked => self.stray = Stray::Since(now),
@@ -438,7 +467,9 @@ impl Machine {
 
     /// Lets go of a seek that Segno's view shows by now, that failed, or that nobody answered.
     fn aim(&mut self, now: Steady, effects: &mut Vec<Effect>) {
-        let failed = effects.iter().any(|effect| matches!(effect, Effect::Notify(_)));
+        let failed = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notify(notice) if !matches!(notice, Notice::NotAdded(_))));
         let queue = self.live.queue();
         let is_seeking = self.lane.is_seeking();
         let over = self.aim.take_if(|aim| {
@@ -498,6 +529,9 @@ impl Machine {
             self.holder.forget_pause();
             self.no_station = None;
         }
+        if self.leaves_the_queue(&press) {
+            self.adding.clear();
+        }
         let mut done = false;
         self.hold(effects, |holder, out| done = holder.press(now, &press, out));
         let pauses_already =
@@ -505,16 +539,67 @@ impl Machine {
         if done || pauses_already {
             return;
         }
+        match self.held(now, press) {
+            Held { press: Press::Edit(edit), seen, .. }
+                if edit.songs().is_some_and(|songs| songs.is_read_first() || !self.adding.is_empty()) =>
+            {
+                self.adding.add(edit, seen);
+            }
+            held => self.put(now, held, effects),
+        }
+    }
+
+    /// The user goes on to another queue, so what still waits to be added to this one is not wanted there.
+    fn leaves_the_queue(&self, press: &Press) -> bool {
+        match press {
+            Press::New | Press::Load { .. } => true,
+            Press::Switch { queue_id, .. } => self.live.queue().is_none_or(|queue| queue.id != *queue_id),
+            _ => false,
+        }
+    }
+
+    /// To the presses for Segno.
+    fn put(&mut self, now: Steady, held: Held, effects: &mut Vec<Effect>) {
         // There is nothing to add to yet. An empty queue does not start to play.
-        let adds = matches!(&press, Press::Edit(edit) if edit.adds());
+        let adds = matches!(&held.press, Press::Edit(edit) if edit.adds());
         let made = self.held.iter().any(|held| held.press == Press::New) || self.lane.makes_queue();
-        if adds && !made && self.live.view().is_some_and(|view| view.queue.is_none()) {
+        if adds && !made && self.live.view().is_some() && self.newest_queue().is_none() {
             self.held.push_back(self.held(now, Press::New));
         }
-        self.held.push_back(self.held(now, press));
+        self.held.push_back(held);
         if self.holder.is_unsettled() {
             self.hold(effects, |holder, out| holder.hurry(now, out));
         }
+    }
+
+    /// What was added first goes out once its songs are known, and the next one after Segno's answer: each gets the whole
+    /// time for it.
+    fn add(&mut self, now: Steady, effects: &mut Vec<Effect>) {
+        let adds = |held: &Held| matches!(&held.press, Press::Edit(edit) if edit.adds());
+        while !self.lane.is_adding()
+            && !self.held.iter().any(adds)
+            && let Some(next) = self.adding.next()
+        {
+            let (mut edit, mut seen) = match next {
+                Ok(next) => next,
+                Err(why) => {
+                    effects.push(Effect::Notify(Notice::NotAdded(why)));
+                    continue;
+                }
+            };
+            // The list may be another one by now, also through what was added before.
+            let list = self.newest_queue().map(QueueList::of).unwrap_or_default();
+            if edit.has_place() && seen != list {
+                let Some(again) = seen.again(&edit, &list) else {
+                    effects.push(Effect::Notify(Notice::QueueChanged));
+                    continue;
+                };
+                (edit, seen) = (again, list);
+            }
+            self.put(now, Held { at: now, press: Press::Edit(edit), seen, not_here: false }, effects);
+        }
+        let reads = self.adding.reads().into_iter();
+        effects.extend(reads.map(|(read, of)| Effect::ReadSongs { read, of }));
     }
 
     /// Nothing that was wanted until now starts here any more. Presses that may be for another device still go out.
@@ -582,18 +667,27 @@ impl Machine {
         Held { at, press, seen: queue.map(QueueList::of).unwrap_or_default(), not_here: false }
     }
 
+    /// The live queue, as far as this computer knows it.
+    fn newest_queue(&self) -> Option<&Queue> {
+        self.answered.as_deref().or(self.live.queue())
+    }
+
     fn is_idle(&self) -> bool {
         self.holder.is_following() && !self.lane.is_waiting() && self.held.is_empty()
     }
 
     /// What follows from everything that happened.
     fn go_on(&mut self, now: Steady, effects: &mut Vec<Effect>) {
-        let queue_id = self.live.queue().map(|queue| queue.id.clone());
+        let queue_id = self.newest_queue().map(|queue| queue.id.clone());
         if let Some(queue_id) = queue_id.filter(|queue_id| self.queue_id.as_ref() != Some(queue_id)) {
             let over = self.lane.queue_changed(&queue_id);
             self.lane(now, over, effects);
+            if self.adding.queue_changed(&queue_id) {
+                effects.push(Effect::Notify(Notice::QueueChanged));
+            }
             self.queue_id = Some(queue_id);
         }
+        self.add(now, effects);
         while let Some(Held { at, .. }) = self.held.front()
             && (!self.holder.is_unsettled() || now.since(*at) >= BARRIER_MS)
             && let Some(Held { press, seen, not_here, .. }) = self.held.pop_front()
@@ -701,7 +795,11 @@ impl Machine {
     }
 
     fn offer(&mut self, now: Steady, source: Source, view: LiveView, effects: &mut Vec<Effect>) {
+        let is_first = matches!(source, Source::Connected { .. });
         if self.live.offer(now, source, view) {
+            let live = self.live.queue();
+            let is_over = |answered: &mut Box<Queue>| live.is_some_and(|live| !is_newer(answered, live));
+            self.answered.take_if(|answered| is_first || is_over(answered));
             effects.push(Effect::ShowLive);
             if let Some(view) = self.live.view().cloned() {
                 self.hold(effects, |holder, out| holder.seen(now, &view, out));
@@ -714,6 +812,7 @@ impl Machine {
         let from = self.link.handle(now, event);
         if from.contains(&link::Effect::Show(Connection::SignedOut)) {
             self.held.clear();
+            self.adding.clear();
             self.hold(effects, |holder, out| holder.signed_out(out));
         }
         effects.extend(from.into_iter().map(|effect| match effect {
@@ -724,6 +823,10 @@ impl Machine {
             link::Effect::Show(connection) => Effect::ShowConnection(connection),
         }));
     }
+}
+
+fn is_newer(queue: &Queue, than: &Queue) -> bool {
+    queue.id == than.id && queue.version > than.version
 }
 
 fn song(queue: &Queue) -> Option<String> {
@@ -1329,6 +1432,301 @@ mod tests {
             effects.extend(machine.handle(Steady(9), Event::Answer { id, answer }));
         }
         assert_eq!(sent, [Press::New, add("so_1"), add("so_2")]);
+    }
+
+    fn append(songs: Songs) -> Press {
+        Press::Edit(edit::Edit::Append(songs))
+    }
+
+    fn ids(ids: &str) -> Songs {
+        Songs::Ids(ids.chars().map(String::from).collect())
+    }
+
+    fn album() -> Songs {
+        Songs::Album("al".into())
+    }
+
+    fn asked(effects: &[Effect]) -> Option<ReadId> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::ReadSongs { read, of } if *of == album() => Some(*read),
+            _ => None,
+        })
+    }
+
+    fn read(read: ReadId, songs: &str) -> Event {
+        Event::SongsRead { read, ids: Ok(songs.chars().map(String::from).collect()) }
+    }
+
+    fn applied(id: String, queue: serde_json::Value) -> Event {
+        let answer = serde_json::json!({ "outcome": "applied", "queue": queue });
+        Event::Answer { id, answer: Ok(serde_json::from_value(answer).unwrap()) }
+    }
+
+    fn queue_of(event: u64, queue: &str, items: &[String]) -> serde_json::Value {
+        serde_json::json!({ "id": queue, "items": items, "currentIndex": 0, "positionMs": 0, "positionMsAt": 0,
+            "version": event, "state": "paused" })
+    }
+
+    /// The live view with these songs.
+    fn view(event: u64, queue: &str, songs: &str) -> Event {
+        let items: Vec<_> = songs.chars().map(String::from).collect();
+        let json = serde_json::json!({ "queue": queue_of(event, queue, &items) });
+        Event::Frame { id: event, frame: Frame::Live(Box::new(serde_json::from_value(json).unwrap())) }
+    }
+
+    fn paused(songs: &str) -> Machine {
+        let mut machine = with_queue(false);
+        machine.handle(Steady(1), view(3, "q_1", songs));
+        machine
+    }
+
+    /// The songs as Segno has them when it carries out what the machine sends, each answered with the new list.
+    fn carried_out(machine: &mut Machine, mut effects: Vec<Effect>, songs: &str) -> String {
+        let mut list: Vec<String> = songs.chars().map(String::from).collect();
+        let mut event = 100;
+        while let Some(at) = effects.iter().position(|effect| matches!(effect, Effect::Call { .. })) {
+            let Effect::Call { id, press: Press::Edit(edit) } = effects.remove(at) else { panic!("no edit") };
+            let new = match (edit.songs(), &edit) {
+                (Some(Songs::Ids(new)), _) => new.clone(),
+                (None, edit::Edit::Remove { indices, song_ids }) => {
+                    assert_eq!([&list[indices[0]]], song_ids[..].iter().collect::<Vec<_>>()[..]);
+                    list.remove(indices[0]);
+                    Vec::new()
+                }
+                _ => panic!("{edit:?}"),
+            };
+            let place = match &edit {
+                edit::Edit::Insert { place, .. } => {
+                    assert_eq!(*place, edit::Place::new(&list, place.at), "in {list:?}");
+                    place.at
+                }
+                edit::Edit::PlayNext(_) => 1,
+                _ => list.len(),
+            };
+            list.splice(place..place, new);
+            event += 1;
+            effects.extend(machine.handle(Steady(20), applied(id, queue_of(event, "q_1", &list))));
+            effects.extend(machine.handle(Steady(21), view(event, "q_1", &list.concat())));
+        }
+        list.concat()
+    }
+
+    /// REQ-CON-13.
+    #[test]
+    fn a_song_waits_for_the_slow_album_before_it() {
+        let drop = |at: usize| {
+            move |songs| {
+                let place = edit::Place::new(&["A".into(), "B".into()], at);
+                Press::Edit(edit::Edit::Insert { songs, place })
+            }
+        };
+        let next = |songs| Press::Edit(edit::Edit::PlayNext(songs));
+        type Way = Box<dyn Fn(Songs) -> Press>;
+        let ways: [(Way, &str); 4] = [
+            (Box::new(append), "ABabx"),
+            (Box::new(drop(1)), "AabxB"),
+            (Box::new(drop(2)), "ABabx"),
+            // Each goes right after the current song.
+            (Box::new(next), "AxabB"),
+        ];
+        for (way, expected) in ways {
+            let mut machine = paused("AB");
+            let effects = machine.handle(Steady(5), Event::Press(way(album())));
+            assert_eq!(calls(&effects), []);
+            let asked = asked(&effects).unwrap();
+            assert_eq!(calls(&machine.handle(Steady(6), Event::Press(way(ids("x"))))), []);
+            // Play does not wait.
+            let effects = machine.handle(Steady(7), Event::Press(Press::Play));
+            assert_eq!(calls(&effects), [Press::Play]);
+            let Some(Effect::Call { id, .. }) =
+                effects.into_iter().find(|it| matches!(it, Effect::Call { .. }))
+            else {
+                unreachable!()
+            };
+            let answer = serde_json::from_str(r#"{"outcome":"applied"}"#).unwrap();
+            machine.handle(Steady(8), Event::Answer { id, answer: Ok(answer) });
+            let effects = machine.handle(Steady(9), read(asked, "ab"));
+            assert_eq!(carried_out(&mut machine, effects, "AB"), expected);
+        }
+    }
+
+    /// Somebody else changed the queue while the album was read.
+    #[test]
+    fn a_drop_finds_its_place_in_the_list_of_later() {
+        let drop = |at| {
+            let place = edit::Place::new(&["A".into(), "B".into()], at);
+            Event::Press(Press::Edit(edit::Edit::Insert { songs: album(), place }))
+        };
+        for (at, now, expected) in
+            [(1, "CABD", "CAabBD"), (2, "ABD", "ABDab"), (2, "A", "Aab"), (1, "CD", "CD")]
+        {
+            let mut machine = paused("AB");
+            let asked = asked(&machine.handle(Steady(5), drop(at))).unwrap();
+            machine.handle(Steady(6), view(50, "q_1", now));
+            let effects = machine.handle(Steady(7), read(asked, "ab"));
+            let is_lost = effects.contains(&Effect::Notify(Notice::QueueChanged));
+            assert_eq!(carried_out(&mut machine, effects, now), expected);
+            assert_eq!(is_lost, now == expected, "{now}");
+        }
+    }
+
+    /// A removal does not wait for the album, whose answer may come before the one to the removal.
+    #[test]
+    fn a_removal_goes_out_while_an_album_is_read() {
+        let place = edit::Place::new(&["A".into(), "B".into()], 1);
+        let mut machine = paused("AB");
+        let insert = Press::Edit(edit::Edit::Insert { songs: album(), place });
+        let asked = asked(&machine.handle(Steady(5), Event::Press(insert))).unwrap();
+        let remove = Press::Edit(edit::Edit::Remove { indices: vec![0], song_ids: vec!["A".into()] });
+        let mut effects = machine.handle(Steady(6), Event::Press(remove.clone()));
+        assert_eq!(calls(&effects), [remove]);
+        effects.extend(machine.handle(Steady(7), read(asked, "ab")));
+        assert_eq!(carried_out(&mut machine, effects, "AB"), "abB");
+    }
+
+    #[test]
+    fn an_album_that_cannot_be_read_is_said_and_the_next_song_goes_on() {
+        let mut machine = paused("AB");
+        let read = asked(&machine.handle(Steady(5), Event::Press(append(album())))).unwrap();
+        machine.handle(Steady(6), Event::Press(append(ids("x"))));
+        let effects = machine.handle(Steady(7), Event::SongsRead { read, ids: Err(AddFailure::Gone) });
+        assert!(effects.contains(&Effect::Notify(Notice::NotAdded(AddFailure::Gone))));
+        assert_eq!(calls(&effects), [append(ids("x"))]);
+    }
+
+    /// Nothing appears later that the user no longer expects.
+    #[test]
+    fn what_waits_ends_with_what_it_was_meant_for() {
+        let switch =
+            |queue: &str| Event::Press(Press::Switch { queue_id: queue.into(), index: None, here: false });
+        let load = Press::Load { what: lane::Load::Album("other".into()), index: 0, position_ms: 0 };
+        let ends = [
+            Event::Press(Press::New),
+            Event::Press(load),
+            switch("q_2"),
+            Event::LetGo,
+            Event::Slept,
+            Event::Unauthorized,
+        ];
+        for end in ends {
+            let mut machine = paused("AB");
+            let name = format!("{end:?}");
+            let asked = asked(&machine.handle(Steady(5), Event::Press(append(album())))).unwrap();
+            machine.handle(Steady(6), Event::Press(append(ids("x"))));
+            let mut effects = machine.handle(Steady(7), end);
+            effects.extend(machine.handle(Steady(8), read(asked, "ab")));
+            let adds = calls(&effects).into_iter().any(|press| matches!(press, Press::Edit(_)));
+            assert!(
+                !adds && !effects.iter().any(|it| matches!(it, Effect::Notify(_))),
+                "{name}: {effects:?}"
+            );
+        }
+        // These are no other queue.
+        for goes_on in [Event::Press(Press::Pause), Event::Press(Press::Next), switch("q_1")] {
+            let mut machine = paused("AB");
+            let asked = asked(&machine.handle(Steady(5), Event::Press(append(album())))).unwrap();
+            machine.handle(Steady(6), goes_on);
+            machine.handle(Steady(7), read(asked, "ab"));
+            assert!(machine.adding.is_empty() && (machine.lane.is_waiting()));
+        }
+    }
+
+    /// Another device started another queue: a drop has no place there, Add to Queue goes to the queue that is live.
+    #[test]
+    fn a_queue_that_another_device_started() {
+        let mut machine = paused("AB");
+        let place = edit::Place::new(&["A".into(), "B".into()], 1);
+        let insert = Press::Edit(edit::Edit::Insert { songs: album(), place });
+        let asked = asked(&machine.handle(Steady(5), Event::Press(insert.clone()))).unwrap();
+        machine.handle(Steady(5), Event::Press(insert));
+        machine.handle(Steady(6), Event::Press(append(album())));
+        let effects = machine.handle(Steady(7), view(50, "q_2", "C"));
+        let said: Vec<_> = effects.iter().filter(|it| matches!(it, Effect::Notify(_))).collect();
+        assert_eq!(said, [&Effect::Notify(Notice::QueueChanged)], "once for all");
+        let effects = machine.handle(Steady(8), read(asked, "ab"));
+        assert_eq!(calls(&effects), [append(ids("ab"))]);
+    }
+
+    #[test]
+    fn what_is_dropped_without_a_queue_goes_one_after_the_other() {
+        let mut machine = with_queue(false);
+        let nothing = Frame::Live(Box::new(serde_json::from_str("{}").unwrap()));
+        machine.handle(Steady(1), Event::Frame { id: 3, frame: nothing });
+        let drop = |songs| {
+            let place = edit::Place::new(&[], 0);
+            Event::Press(Press::Edit(edit::Edit::Insert { songs, place }))
+        };
+        let asked = asked(&machine.handle(Steady(5), drop(album()))).unwrap();
+        for song in ["x", "y"] {
+            machine.handle(Steady(6), drop(ids(song)));
+        }
+        let mut effects = machine.handle(Steady(7), read(asked, "ab"));
+        let new = effects.iter().position(|effect| matches!(effect, Effect::Call { .. })).unwrap();
+        let Effect::Call { id, press: Press::New } = effects.remove(new) else { panic!("{effects:?}") };
+        effects.extend(machine.handle(Steady(8), applied(id, queue_of(50, "q_1", &[]))));
+        assert_eq!(carried_out(&mut machine, effects, ""), "abxy");
+    }
+
+    /// The 10 s count for each, not for all together.
+    #[test]
+    fn many_albums_take_the_time_they_need() {
+        let mut machine = paused("A");
+        let reads = |effects: &[Effect]| -> Vec<_> {
+            let read = |effect: &Effect| match effect {
+                Effect::ReadSongs { read, of: Songs::Album(id) } => Some((*read, id.clone())),
+                _ => None,
+            };
+            effects.iter().filter_map(read).collect()
+        };
+        let mut open = Vec::new();
+        for album in "abcdefghij".chars() {
+            let press = append(Songs::Album(album.into()));
+            open.extend(reads(&machine.handle(Steady(5), Event::Press(press))));
+        }
+        let (mut now, mut said, mut sent) = (5, Vec::new(), String::new());
+        let mut calls = VecDeque::new();
+        while !open.is_empty() || !calls.is_empty() {
+            now += 4_000;
+            let mut effects = Vec::new();
+            if let Some((id, press)) = calls.pop_front() {
+                let Press::Edit(edit::Edit::Append(Songs::Ids(ids))) = press else { panic!("{press:?}") };
+                sent += &ids.concat();
+                let list: Vec<_> = format!("A{sent}").chars().map(String::from).collect();
+                effects.extend(machine.handle(Steady(now), applied(id, queue_of(now, "q_1", &list))));
+            }
+            for (id, album) in std::mem::take(&mut open) {
+                effects.extend(machine.handle(Steady(now), read(id, &album)));
+            }
+            effects.extend(machine.handle(Steady(now), Event::Time));
+            open.extend(reads(&effects));
+            for effect in effects {
+                match effect {
+                    Effect::Call { id, press } => calls.push_back((id, press)),
+                    Effect::Notify(notice) => said.push(notice),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((sent.as_str(), said), ("abcdefghij", vec![]));
+    }
+
+    #[test]
+    fn an_album_and_a_song_without_a_queue_make_one() {
+        let mut machine = with_queue(false);
+        let nothing = Frame::Live(Box::new(serde_json::from_str("{}").unwrap()));
+        machine.handle(Steady(1), Event::Frame { id: 3, frame: nothing });
+        let effects = machine.handle(Steady(5), Event::Press(append(album())));
+        assert_eq!(calls(&effects), []);
+        machine.handle(Steady(6), Event::Press(append(ids("x"))));
+        let mut effects = machine.handle(Steady(7), read(asked(&effects).unwrap(), "ab"));
+        let mut sent = Vec::new();
+        while let Some(at) = effects.iter().position(|effect| matches!(effect, Effect::Call { .. })) {
+            let Effect::Call { id, press } = effects.remove(at) else { unreachable!() };
+            sent.push(press);
+            let queue = queue_of(100 + sent.len() as u64, "q_9", &[]);
+            effects.extend(machine.handle(Steady(9), applied(id, queue)));
+        }
+        assert_eq!(sent, [Press::New, append(ids("ab")), append(ids("x"))]);
     }
 
     /// REQ-PLY-13: silent is never shown as playing, also while Segno cannot be told.

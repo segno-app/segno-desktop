@@ -5,7 +5,7 @@ use segno_client::{
     api::Time,
     http::Code,
     library::{Heading, ReadError, Section},
-    machine::lane::Notice,
+    machine::lane::{AddFailure, Notice},
     player::Reason,
 };
 
@@ -210,6 +210,12 @@ pub fn notice(notice: &Notice) -> String {
         Notice::SegnoDidNotAnswer => "Segno did not answer".into(),
         Notice::Refused(code) => refused(code).into(),
         Notice::QueueChanged => "The queue changed meanwhile, so nothing was done".into(),
+        Notice::NotAdded(AddFailure::NoAnswer) => "Segno did not answer".into(),
+        Notice::NotAdded(AddFailure::Gone) => "It is no longer in the library".into(),
+        Notice::NotAdded(AddFailure::Failed) => {
+            "Segno gave an answer that the app does not understand".into()
+        }
+        Notice::NotAdded(AddFailure::Empty) => "There are no songs in it".into(),
         Notice::NothingToPlay => "None of these songs is in the library any more".into(),
         Notice::DidNotStart => "The song did not start".into(),
         Notice::PlaybackFailed(Reason::Broken) => "The connection broke off, so the music is paused".into(),

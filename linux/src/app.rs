@@ -417,8 +417,8 @@ impl App {
             match context.state.take(update) {
                 Some(Update::Notice(Notice::Disliked { album_id })) => context.confirm_dislike(&album_id),
                 Some(Update::Notice(notice)) => {
-                    // These two are no answer to a press of the player.
-                    if !matches!(notice, Notice::Skipped { .. } | Notice::NotRated) {
+                    // These are no answer to a press of the player.
+                    if !matches!(notice, Notice::Skipped { .. } | Notice::NotRated | Notice::NotAdded(_)) {
                         context.end_skip();
                     }
                     context.say(&words::notice(&notice));

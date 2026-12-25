@@ -23,9 +23,9 @@ use crate::{
     http::{Code, Error, Http},
     library::{self, EarlierQueue, Library, Server},
     machine::{
-        Effect, Event, Frame, Machine, News, Steady,
+        Effect, Event, Frame, Machine, News, ReadId, Steady,
         holder::{CallId, Cue, ReadFailure, Sound, WriteFailure},
-        lane::{Failure, Notice, Press, QueueList},
+        lane::{AddFailure, Failure, Notice, Press, QueueList},
         link::{Connection, Why},
         plays::{UnseenPlay, Verdict},
     },
@@ -95,6 +95,10 @@ enum Answer {
         answer: Result<Box<Queue>, WriteFailure>,
     },
     Lease(Option<Box<LiveView>>),
+    SongsRead {
+        read: ReadId,
+        ids: Result<Vec<String>, AddFailure>,
+    },
     Songs(songs::Answer),
     Queues {
         /// `None` when they are as before.
@@ -349,6 +353,18 @@ impl Driver {
                             Ok(queue) => Answer::Written { call, answer: Ok(queue) },
                             Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
                             Err(error) => Answer::Written { call, answer: Err(failure(error)) },
+                        })
+                    });
+                }
+                Effect::ReadSongs { read, of } => {
+                    let library = self.library.clone();
+                    self.ask(async move |_| {
+                        Some(match library.song_ids(&of).await {
+                            Ok(ids) => Answer::SongsRead { read, ids: Ok(ids) },
+                            Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
+                            Err(error) => {
+                                Answer::SongsRead { read, ids: Err(library::ReadError::from(error).into()) }
+                            }
                         })
                     });
                 }
@@ -666,6 +682,7 @@ impl Driver {
                 let step = self.ratings.answer(&album_id, rating);
                 self.rating(album_id, &step);
             }
+            Answer::SongsRead { read, ids } => self.handle(Event::SongsRead { read, ids }),
             Answer::Lease(view) => self.handle(Event::LeaseRead(view)),
             Answer::Unauthorized => self.handle(Event::Unauthorized),
         }

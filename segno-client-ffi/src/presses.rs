@@ -58,10 +58,32 @@ impl From<Load> for lane::Load {
 }
 
 /// What goes into the queue.
+///
+/// Of an album, a disc or a playlist the core reads the songs first. All that is added goes to Segno in the order in which
+/// it was pressed, so an app reads nothing itself and presses at once. When the songs cannot be read,
+/// `Notice::NotAdded` comes, and what was added after them goes on. Nothing is added any more once the user has started
+/// something else, a new queue or an earlier one.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum Songs {
-    Ids { ids: Vec<String> },
-    Artist { id: String, order: ArtistOrder, shuffle: bool },
+    Ids {
+        ids: Vec<String>,
+    },
+    Artist {
+        id: String,
+        order: ArtistOrder,
+        shuffle: bool,
+    },
+    Album {
+        id: String,
+    },
+    /// `number` as the songs have it; those without one are on disc 1.
+    Disc {
+        album_id: String,
+        number: u32,
+    },
+    Playlist {
+        id: String,
+    },
 }
 
 impl From<Songs> for edit::Songs {
@@ -69,6 +91,9 @@ impl From<Songs> for edit::Songs {
         match songs {
             Songs::Ids { ids } => Self::Ids(ids),
             Songs::Artist { id, order, shuffle } => Self::Artist { id, order: order.into(), shuffle },
+            Songs::Album { id } => Self::Album(id),
+            Songs::Disc { album_id, number } => Self::Disc { album_id, number },
+            Songs::Playlist { id } => Self::Playlist(id),
         }
     }
 }
@@ -129,7 +154,7 @@ pub enum Press {
     ///
     /// Its places, and those of `Remove` and `Move`, are the ones in the live queue of the last `Update::Live`, also when
     /// an edit before it has no answer yet. The core finds them again when that one is through. An edit that no longer
-    /// fits is not made, and `Notice::QueueChanged` comes. Songs to be removed that are gone already are left out.
+    /// fits is not made, and `Notice::QueueChanged` comes. Without `after` it is the end, which stays the end. Songs to be removed that are gone already are left out.
     Insert {
         songs: Songs,
         at: u32,
@@ -218,6 +243,29 @@ impl From<Code> for Refusal {
     }
 }
 
+/// Why something was not added to the queue: its songs could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AddFailure {
+    NoAnswer,
+    /// It is not in the library any more.
+    Gone,
+    /// Segno answered something else.
+    Failed,
+    /// There are no songs in it.
+    Empty,
+}
+
+impl From<lane::AddFailure> for AddFailure {
+    fn from(why: lane::AddFailure) -> Self {
+        match why {
+            lane::AddFailure::NoAnswer => Self::NoAnswer,
+            lane::AddFailure::Gone => Self::Gone,
+            lane::AddFailure::Failed => Self::Failed,
+            lane::AddFailure::Empty => Self::Empty,
+        }
+    }
+}
+
 /// One line for the user. The app has the words.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Notice {
@@ -234,6 +282,11 @@ pub enum Notice {
         why: Refusal,
     },
     QueueChanged,
+    /// The album, disc or playlist that was added first of those that still waited. It is no answer to a press of the
+    /// player.
+    NotAdded {
+        why: AddFailure,
+    },
     NothingToPlay,
     DidNotStart,
     /// The connection broke off, so the music is paused.
@@ -260,6 +313,7 @@ impl From<Said> for Notice {
             Said::SegnoDidNotAnswer => Self::SegnoDidNotAnswer,
             Said::Refused(code) => Self::Refused { why: code.into() },
             Said::QueueChanged => Self::QueueChanged,
+            Said::NotAdded(why) => Self::NotAdded { why: why.into() },
             Said::NothingToPlay => Self::NothingToPlay,
             Said::DidNotStart => Self::DidNotStart,
             Said::PlaybackFailed(Reason::Broken) => Self::BrokeOff,
