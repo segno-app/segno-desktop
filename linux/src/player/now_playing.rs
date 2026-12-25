@@ -514,7 +514,7 @@ impl NowPlaying {
     fn show_part(&self) {
         let state = &self.context.state;
         let (view, songs, missing) = (state.view(), state.songs(), state.missing());
-        let Some((queue, now)) = view.queue.as_ref().zip(state.now().as_ref().map(|now| now.index)) else {
+        let Some((queue, now)) = view.queue.as_ref().zip(state.stands_at()) else {
             return;
         };
         let (of, places) = queue::part(queue, now);

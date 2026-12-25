@@ -76,7 +76,7 @@ public sealed class PlaybackViewModel : ViewModelBase
     public string? ArtistId => Entry?.ArtistId;
 
     /// <summary>The next song's cover (Now Playing prefetches it when it is another album's).</summary>
-    public string? NextCoverId => Entry is { } now ? Music.Entries.ElementAtOrDefault(now.Index + 1)?.Song?.CoverId : null;
+    public string? NextCoverId => Music.StandsAt is { } now ? Music.Entries.ElementAtOrDefault(now + 1)?.Song?.CoverId : null;
 
     // ---- Time ----
 

@@ -109,7 +109,7 @@ public sealed class NowPlayingViewModel : ViewModelBase
     private void Rebuild()
     {
         var queue = Music.Entries;
-        var current = Music.Now?.Index;
+        var current = Music.StandsAt;
         if (ReferenceEquals(queue, _built) && current == _builtCurrent)
         {
             QueueColumnViewModel.MarkCurrent(Rows, Music);

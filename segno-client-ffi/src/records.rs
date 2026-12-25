@@ -872,7 +872,8 @@ impl From<list::Gain> for Gain {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Here {
-    pub index: u32,
+    /// Its row in the list that is shown with it. `None`: the song is not in that list, or another queue is shown.
+    pub index: Option<u32>,
     pub song_id: String,
     pub place: Place,
     pub playing: bool,
@@ -883,7 +884,7 @@ pub struct Here {
 impl From<holder::Here> for Here {
     fn from(here: holder::Here) -> Self {
         Self {
-            index: number(here.index),
+            index: here.index.map(number),
             song_id: here.song_id,
             place: here.place.into(),
             playing: here.playing,

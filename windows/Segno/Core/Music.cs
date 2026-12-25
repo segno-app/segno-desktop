@@ -20,7 +20,7 @@ public sealed record QueueEntry(int Index, string SongId)
 }
 
 /// <summary>The song at the queue's place, whichever device plays it.</summary>
-public sealed record NowSong(int Index, string SongId, string Title, string ArtistName, string? ArtistId, string? AlbumId,
+public sealed record NowSong(int? Index, string SongId, string Title, string ArtistName, string? ArtistId, string? AlbumId,
     string AlbumName, string? CoverId, ulong DurationMs, int AlbumRating);
 
 /// <summary>What the live queue is, as the core said last, and what the user can do with it. On the UI thread only.
@@ -56,6 +56,10 @@ public sealed class Music(SegnoCore core, string ownDevice)
     public IReadOnlyList<QueueEntry> Entries { get; private set; } = [];
 
     public NowSong? Now { get; private set; }
+
+    /// <summary>Where the music is in the list: the song's row, or Segno's place while the song has none.</summary>
+    public int? StandsAt => Now is { } now ? now.Index ?? (int?)Queue?.CurrentIndex : null;
+
     public double Volume { get; private set; } = 1;
     public bool Muted { get; private set; }
     public IReadOnlyList<Station> Stations { get; private set; } = [];
@@ -152,14 +156,18 @@ public sealed class Music(SegnoCore core, string ownDevice)
             // The song does not say its album's stars.
             var rating = Live.Queue?.Now is { } told && told.AlbumId == song.AlbumId ? told.AlbumRating
                 : Now?.AlbumId == song.AlbumId ? Now?.AlbumRating ?? 0 : 0;
-            Now = new NowSong((int)here.Index, song.Id, song.Title, song.ArtistName, song.ArtistId, song.AlbumId, song.AlbumName,
+            Now = new NowSong((int?)here.Index, song.Id, song.Title, song.ArtistName, song.ArtistId, song.AlbumId, song.AlbumName,
                 song.CoverId, song.DurationMs, rating);
             return;
         }
-        Now = Live?.Queue is { Now: { } now } queue
-            ? new NowSong((int)queue.CurrentIndex, now.SongId, now.Title, now.ArtistName, now.ArtistId, now.AlbumId, now.AlbumName,
-                now.Cover?.Id, now.DurationMs, now.AlbumRating)
-            : null;
+        if (Live?.Queue is not { Now: { } now } queue)
+        {
+            Now = null;
+            return;
+        }
+        var row = Live.Here is { } same && same.SongId == now.SongId ? same.Index : queue.CurrentIndex;
+        Now = new NowSong((int?)row, now.SongId, now.Title, now.ArtistName, now.ArtistId, now.AlbumId, now.AlbumName,
+            now.Cover?.Id, now.DurationMs, now.AlbumRating);
     }
 
     // ---- What is on ----

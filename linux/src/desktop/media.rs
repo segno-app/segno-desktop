@@ -364,5 +364,6 @@ fn track(state: &State) -> Option<String> {
     let now = state.now();
     let now = now.as_ref()?;
     let id: String = now.song_id.bytes().map(|byte| format!("{byte:02x}")).collect();
-    Some(format!("/io/github/segno_app/Segno/song/{}_{id}", now.index))
+    let index = now.index.map_or_else(String::new, |index| index.to_string());
+    Some(format!("/io/github/segno_app/Segno/song/{index}_{id}"))
 }

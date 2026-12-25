@@ -152,11 +152,10 @@ final class LiveQueue {
     if current != self.current { self.current = current }
   }
 
-  /// When a DJ takes the album that was heard out of the queue, the core may still count the place with it, for a moment.
-  /// So it is the nearest one with this song. While the list has no such song yet, the place stays.
+  /// While the song is not in the list, the place stays.
   private func entry(at place: QueueEntry) -> Int? {
-    told.nearest(to: place.index) { $0.songID == place.songID }.map { told[$0].id }
-      ?? current.flatMap { current in told.contains { $0.id == current } ? current : nil }
+    if let index = place.index { return told.indices.contains(index) ? told[index].id : nil }
+    return current.flatMap { current in told.contains { $0.id == current } ? current : nil }
   }
 
   private func take(_ list: [QueueSong]) {
@@ -434,12 +433,4 @@ final class LiveQueue {
   }
 
   func songIDs(from id: Int) -> [String] { list.drop { $0.id != id }.map(\.songID) }
-}
-
-extension Array {
-  /// The place of the element that fits and is the nearest to `place`.
-  func nearest(to place: Int, where fits: (Element) -> Bool) -> Int? {
-    if indices.contains(place), fits(self[place]) { return place }
-    return indices.filter { fits(self[$0]) }.min { abs($0 - place) < abs($1 - place) }
-  }
 }

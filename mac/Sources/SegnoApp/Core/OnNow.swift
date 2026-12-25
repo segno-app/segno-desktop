@@ -48,11 +48,9 @@ final class OnNow {
 
   private static func song(_ live: Live) -> Song? {
     guard let queue = live.queue, !queue.finished || live.here != nil || live.nextStation != nil else { return nil }
-    let index = Int(live.here?.index ?? queue.currentIndex)
     guard let songID = live.here?.songId ?? queue.now?.songId else { return nil }
-    // While a DJ takes the album that was heard out of the queue, the place may still count it (as in `LiveQueue`).
-    let place = queue.items.nearest(to: index) { $0 == songID }
-    let albumID = place.flatMap { queue.albumIds.indices.contains($0) ? queue.albumIds[$0] : nil }
+    let row: UInt32? = if let here = live.here { here.index } else { queue.currentIndex }
+    let albumID = row.flatMap { queue.albumIds.indices.contains(Int($0)) ? queue.albumIds[Int($0)] : nil }
     return Song(songID: songID, albumID: albumID ?? (queue.now?.songId == songID ? queue.now?.albumId : nil))
   }
 

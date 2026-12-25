@@ -222,7 +222,7 @@ impl Bar {
         }
         let songs = state.songs();
         let view = state.view();
-        let index = state.now().as_ref().map_or(0, |now| now.index);
+        let index = state.stands_at().unwrap_or(0);
         let now = state.now().as_ref().and_then(|now| now.cover.clone());
         let queued = view.queue.iter().flat_map(|queue| queue.items.iter().skip(index + 1));
         let mut covers = queued.filter_map(|id| songs.get(id)?.cover.clone());

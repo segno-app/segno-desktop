@@ -707,7 +707,7 @@ impl QueueList {
         let queue = view.queue.as_ref().filter(|queue| !queue.items.is_empty());
         self.stack.set_visible_child_name(if queue.is_some() { "list" } else { "empty" });
         let (id, items) = queue.map(|queue| (queue.id.clone(), queue.items.clone())).unwrap_or_default();
-        let now = state.now().as_ref().map_or(0, |now| now.index);
+        let now = state.stands_at().unwrap_or(0);
         let part = queue.filter(|_| self.is_beside_cover).map(|queue| part(queue, now));
         let of = |part: &Option<(Of, _)>| part.as_ref().map(|(of, _)| of.clone());
         let part_before = self.part.replace(part.clone());
@@ -944,7 +944,7 @@ impl QueueList {
     }
 
     fn mark_row(&self, view: &QueueRow, row: &Row) {
-        let index = self.context.state.now().as_ref().map(|now| now.index);
+        let index = self.context.state.now().as_ref().and_then(|now| now.index);
         let place = view
             .position()
             .and_then(|position| self.places.borrow().get(position as usize).map(|at| at.start));
@@ -983,7 +983,7 @@ impl QueueList {
     /// The current song in the middle, or a third down beside the cover.
     pub fn show_current(self: &Rc<Self>) {
         self.let_go();
-        let index = self.context.state.now().as_ref().map(|now| now.index);
+        let index = self.context.state.now().as_ref().and_then(|now| now.index);
         let Some(position) = index.and_then(|index| self.position_of(index)) else { return };
         let (weak, views) = (Rc::downgrade(self), self.views.borrow().clone());
         let part = if self.is_beside_cover { 3.0 } else { 2.0 };
@@ -1129,7 +1129,7 @@ impl QueueList {
     }
 
     fn play_next(&self, indices: &[usize], song_ids: Vec<String>) {
-        let Some(now) = self.context.state.now().as_ref().map(|now| now.index) else { return };
+        let Some(now) = self.context.state.stands_at() else { return };
         // The song that plays stays where it is.
         let others = indices.iter().copied().zip(song_ids).filter(|&(index, _)| index != now);
         let (others, song_ids): (Vec<_>, Vec<_>) = others.unzip();

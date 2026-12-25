@@ -400,19 +400,16 @@ struct LiveQueueTests {
     #expect(shown == "ade")
   }
 
-  @Test("the current song is told by its name when its place is counted in another list")
-  func placeOfBefore() {
-    // A DJ's album is over and out of the queue: d is still said to be the fourth song.
+  @Test("the mark stays with its song in a new list, and where it is while the song is in none")
+  func placeInANewList() {
+    // A DJ's album is over and out of the queue.
     follow("abcdefg", at: 2, station: "liked")
     let playing = ids[3]
-    let place = QueueEntry(queueID: "q", index: 3, songID: "d")
+    let place = QueueEntry(queueID: "q", index: 0, songID: "d")
     queue.follow(.sample(["d", "e", "f", "g", "h"], station: "liked"), at: place)
     #expect(queue.current == playing && ids[0] == playing)
-    // One that is not in the list yet leaves the mark where it is. Of two that are alike it is the nearer one.
-    queue.follow(.sample(["d", "e", "f", "g", "h"]), at: QueueEntry(queueID: "q", index: 1, songID: "x"))
+    queue.follow(.sample(["d", "e", "f", "g", "h"]), at: QueueEntry(queueID: "q", index: nil, songID: "x"))
     #expect(queue.current == playing)
-    queue.follow(.sample(["d", "e", "d", "f", "d"]), at: QueueEntry(queueID: "q", index: 3, songID: "d"))
-    #expect(queue.current == ids[2])
   }
 
   @Test("new songs come with their names; one that is gone does not hold up the others")

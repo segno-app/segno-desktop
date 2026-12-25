@@ -223,8 +223,8 @@ public sealed class QueueColumnViewModel : ViewModelBase
     /// <summary>Right after the playing song, as one block; that one stays where it is.</summary>
     public void PlayNext(IEnumerable<QueueRow> rows)
     {
-        if (Music.Now is not { } now) return;
-        Music.Move(EntriesOf(rows).Where(entry => entry.Index != now.Index).ToList(), now.Index + 1);
+        if (Music.StandsAt is not { } now) return;
+        Music.Move(EntriesOf(rows).Where(entry => entry.Index != now).ToList(), now + 1);
     }
 
     private static IReadOnlyList<QueueEntry> EntriesOf(IEnumerable<QueueRow> rows) =>

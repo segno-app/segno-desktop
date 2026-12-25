@@ -175,19 +175,19 @@ extension Music {
     guard let live, let queue = live.queue else { return nil }
     if isOver { return queue.items.enumerated().lazy.compactMap { self.song($1, at: $0, in: queue) }.first }
     if let here = live.here, here.songId != queue.now?.songId,
-      let song = song(here.songId, at: Int(here.index), in: queue)
+      let song = song(here.songId, at: here.index.map { Int($0) }, in: queue)
     {
       return song
     }
     guard let now = queue.now else { return nil }
-    let index = live.here?.songId == now.songId ? live.here?.index : nil
+    let index: UInt32? = if let here = live.here, here.songId == now.songId { here.index } else { queue.currentIndex }
     return NowSong(
-      entry: QueueEntry(queueID: queue.id, index: Int(index ?? queue.currentIndex), songID: now.songId),
+      entry: QueueEntry(queueID: queue.id, index: index.map { Int($0) }, songID: now.songId),
       title: now.title, artistName: now.artistName, albumID: now.albumId, albumName: now.albumName, cover: now.cover,
       durationMs: now.durationMs)
   }
 
-  private func song(_ id: String, at index: Int, in queue: Queue) -> NowSong? {
+  private func song(_ id: String, at index: Int?, in queue: Queue) -> NowSong? {
     guard let song = player.songs[id] else { return nil }
     return NowSong(
       entry: QueueEntry(queueID: queue.id, index: index, songID: id), title: song.title, artistName: song.artistName,
@@ -216,7 +216,7 @@ extension Music {
   /// The cover of the song that comes by itself, if it is another one than the current song's.
   var nextCover: Cover? {
     guard let now, let queue = live?.queue, !isOver, queue.repeat != .one else { return nil }
-    let next = now.entry.index + 1
+    let next = (now.entry.index ?? Int(queue.currentIndex)) + 1
     let index = next < queue.items.count ? next : queue.repeat == .all ? 0 : nil
     let cover = index.flatMap { player.songs[queue.items[$0]]?.cover }
     return cover?.id == now.cover?.id ? nil : cover

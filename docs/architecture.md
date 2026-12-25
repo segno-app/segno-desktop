@@ -103,7 +103,10 @@ window shows, COL-01, 02, 06, 07) have the same form, but the driver holds them,
 - **Position** is published as an anchor: place, the core's steady time, running or not, and the song's length. The app
   works out the current place itself with `client.steady_now()`, so the core sends nothing while a song just plays. The
   anchor is `positionMsAt` at the moment the frame arrived. Segno's clock is never compared with this computer's.
-- **While this computer plays, the player's own place is shown**, not Segno's echo of it.
+- **While this computer plays, the player's own place is shown**, not Segno's echo of it. The song is
+  marked in the list that is shown (REQ-CON-01), which can be older or newer than the one the holder plays from: at Segno's
+  current row when Segno was told of this start, at the nearest copy otherwise, and nowhere while the list does not have the
+  song or another queue is shown. Writes go on naming the holder's own row.
 
 ## 4. Playing on this computer
 

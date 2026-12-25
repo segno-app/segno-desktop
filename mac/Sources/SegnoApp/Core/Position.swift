@@ -4,7 +4,8 @@ import SegnoClient
 /// A song at its place in the queue. The same song twice is two entries.
 struct QueueEntry: Hashable {
   let queueID: String
-  let index: Int
+  /// Nil when it plays here and is not in the list that is shown (REQ-CON-01).
+  let index: Int?
   let songID: String
 }
 

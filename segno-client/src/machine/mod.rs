@@ -302,7 +302,8 @@ impl Machine {
     pub fn here(&self) -> Option<Here> {
         let lease = self.live.view().and_then(|view| view.queue.as_ref()?.lease.as_ref());
         let is_elsewhere = lease.is_some_and(|lease| !self.holder.is_own(&lease.device_id));
-        self.holder.here().filter(|here| here.playing || !is_elsewhere)
+        let shown = self.live.shown().and_then(|view| view.queue.as_ref());
+        self.holder.here(shown).filter(|here| here.playing || !is_elsewhere)
     }
 
     /// The place to show for the queue of `Live::shown`.
@@ -334,7 +335,8 @@ impl Machine {
         };
         let here = self.here();
         let goes = here.is_some() || !queue.finished;
-        let index = here.map_or(queue.current_index, |here| here.index);
+        // While the shown list does not have the song, the queue here says what comes next.
+        let index = here.and_then(|here| here.index.or(self.holder.index())).unwrap_or(queue.current_index);
         // A DJ's queue goes on for ever.
         let follows = index + 1 < queue.items.len() || queue.station.is_some() || queue.repeat == Repeat::All;
         Facts { can_go_next: goes && follows, can_go_back: goes, moving_to, lost }
@@ -438,7 +440,7 @@ impl Machine {
         if self.no_station.is_some() && self.holder.is_finishing() {
             self.no_station = Some(now);
         }
-        if self.live.let_go(now, self.holder.here().is_some_and(|here| here.playing)) {
+        if self.live.let_go(now, self.holder.here(None).is_some_and(|here| here.playing)) {
             effects.push(Effect::ShowLive);
         }
         self.aim(now, &mut effects);
@@ -1785,18 +1787,21 @@ mod tests {
     }
     /// Lets this computer play the queue, as version 2 of it.
     fn playing() -> Machine {
+        playing_of(queue_json(1, "paused"))
+    }
+
+    /// The first song of this queue plays here, and Segno has confirmed that as version 2.
+    fn playing_of(mut queue: serde_json::Value) -> Machine {
         let mut machine = with_queue(false);
         let effects = machine.handle(Steady(10), Event::Press(Press::Play));
         let [Effect::Call { id, .. }, ..] = &effects[..] else { panic!("{effects:?}") };
         let lease = serde_json::json!({ "leaseId": "ls_1", "deviceId": "me", "renewMs": 30000 });
-        let answer =
-            serde_json::json!({ "outcome": "play_here", "lease": lease, "queue": queue_json(1, "paused") });
+        let answer = serde_json::json!({ "outcome": "play_here", "lease": lease, "queue": queue });
         let answer = Ok(serde_json::from_value(answer).unwrap());
         let effects = machine.handle(Steady(20), Event::Answer { id: id.clone(), answer });
         let Some(Effect::ReadQueue { call, .. }) = effects.first() else { panic!("{effects:?}") };
-        let mut queue = queue_json(1, "paused");
         queue["songs"] = serde_json::json!({ "a": { "id": "a", "durationMs": 200_000 }, "b": { "id": "b" } });
-        let answer = Ok(serde_json::from_value(queue).unwrap());
+        let answer = Ok(serde_json::from_value(queue.clone()).unwrap());
         let effects = machine.handle(Steady(30), Event::QueueRead { call: *call, answer });
         let load = effects.iter().find_map(|effect| match effect {
             Effect::Sound(Sound::Load { current, .. }) => Some(current.start),
@@ -1804,8 +1809,83 @@ mod tests {
         });
         let effects = machine.handle(Steady(40), Event::Player(player::Event::Sounding(load.unwrap())));
         let (call, _) = write(&effects).unwrap();
-        machine.handle(Steady(50), Event::Written { call, answer: written(2, "playing") });
+        queue.as_object_mut().unwrap().remove("songs");
+        (queue["version"], queue["state"]) = (2.into(), "playing".into());
+        let answer = Ok(serde_json::from_value(queue).unwrap());
+        machine.handle(Steady(50), Event::Written { call, answer });
         machine
+    }
+
+    /// `q_1` with these songs, held here.
+    fn held(version: u64, index: usize, songs: &str) -> serde_json::Value {
+        let mut queue = queue_json(version, "playing");
+        queue["items"] = songs.chars().map(String::from).collect();
+        queue["currentIndex"] = index.into();
+        queue["lease"] = serde_json::json!({ "leaseId": "ls_1", "deviceId": "me", "renewMs": 30000 });
+        queue
+    }
+
+    /// The row that is marked after this view.
+    fn row_in(machine: &mut Machine, now: u64, queue: serde_json::Value) -> Option<usize> {
+        let live = serde_json::from_value(serde_json::json!({ "queue": queue })).unwrap();
+        machine.handle(Steady(now), Event::Frame { id: now, frame: Frame::Live(Box::new(live)) });
+        machine.here().unwrap().index
+    }
+
+    /// REQ-CON-01: the holder reads the new list only after it is shown.
+    #[test]
+    fn the_row_is_of_the_list_that_is_shown() {
+        let mut machine = playing();
+        assert_eq!(row_in(&mut machine, 100, held(3, 2, "xyab")), Some(2));
+        assert!(machine.facts().can_go_next);
+        // The song is taken out, and it plays on until the holder has read the list.
+        assert_eq!(row_in(&mut machine, 200, held(4, 0, "xy")), None);
+        assert_eq!(machine.here().unwrap().song_id, "a");
+        assert_eq!(row_in(&mut machine, 300, held(5, 1, "xa")), Some(1));
+        assert!(!machine.facts().can_go_next);
+    }
+
+    #[test]
+    fn a_song_twice_in_a_row_is_marked_where_it_plays() {
+        let mut queue = queue_json(1, "paused");
+        queue["items"] = serde_json::json!(["a", "a", "b"]);
+        let mut machine = playing_of(queue);
+        assert_eq!(row_in(&mut machine, 100, held(2, 0, "aab")), Some(0));
+        let mut effects = machine.handle(Steady(200), Event::Press(Press::Next));
+        let start = effects.iter().find_map(|effect| match effect {
+            Effect::Sound(Sound::Load { current, .. }) => Some(current.start),
+            _ => None,
+        });
+        assert_eq!(machine.here().unwrap().index, Some(1), "Segno does not know it yet");
+        effects.extend(machine.handle(Steady(300), Event::Player(player::Event::Sounding(start.unwrap()))));
+        let (call, _) = write(&effects).unwrap_or_else(|| panic!("{effects:?}"));
+        let answer = Ok(serde_json::from_value(held(3, 1, "aab")).unwrap());
+        machine.handle(Steady(400), Event::Written { call, answer });
+        let row = |version, index, songs| {
+            let queue = serde_json::from_value(held(version, index, songs)).unwrap();
+            machine.holder.here(Some(&queue)).unwrap().index
+        };
+        assert_eq!(row(2, 0, "aab"), Some(1), "a view from before");
+        assert_eq!(row(3, 1, "aab"), Some(1));
+        // Segno says which of them it is, also where the other one is nearer.
+        assert_eq!(row(4, 3, "xaba"), Some(3));
+    }
+
+    #[test]
+    fn another_queue_has_no_row_for_what_plays_here() {
+        let machine = playing();
+        let mut queue = held(9, 0, "ab");
+        queue["id"] = "q_2".into();
+        let row = |shown: Option<&Queue>| machine.holder.here(shown).unwrap().index;
+        assert_eq!((row(serde_json::from_value(queue).ok().as_ref()), row(None)), (None, None));
+    }
+
+    /// REQ-PLY-13: Segno still names the song that was there before.
+    #[test]
+    fn a_pause_is_marked_in_the_list_that_is_shown() {
+        let mut machine = playing();
+        machine.handle(Steady(5_000), Event::Press(Press::Pause));
+        assert_eq!(row_in(&mut machine, 5_100, held(3, 1, "xab")), Some(1));
     }
 
     fn queue_json(version: u64, state: &str) -> serde_json::Value {

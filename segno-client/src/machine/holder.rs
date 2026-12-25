@@ -89,10 +89,14 @@ pub enum Body {
 impl Place {
     /// The song may have another number by now. `false` when it is gone.
     fn renumber(&mut self, queue: &Queue) -> bool {
-        let copies = (0..queue.items.len()).filter(|index| queue.items[*index] == self.song_id);
-        let nearest = copies.min_by_key(|index| index.abs_diff(self.index));
-        nearest.inspect(|index| self.index = *index).is_some()
+        nearest(queue, &self.song_id, self.index).inspect(|index| self.index = *index).is_some()
     }
+}
+
+/// The copy of the song that is the nearest to `index`.
+fn nearest(queue: &Queue, song_id: &str, index: usize) -> Option<usize> {
+    let copies = (0..queue.items.len()).filter(|copy| queue.items[*copy] == song_id);
+    copies.min_by_key(|copy| copy.abs_diff(index))
 }
 
 impl Body {
@@ -107,7 +111,8 @@ impl Body {
 /// What this computer plays. Segno's view follows a moment later.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Here {
-    pub index: usize,
+    /// Its row in the list that is shown with it. `None`: the song is not in that list, or another queue is shown.
+    pub index: Option<usize>,
     pub song_id: String,
     pub place: Anchor,
     /// Not any more once it has paused and Segno is yet to know (REQ-PLY-13).
@@ -539,13 +544,14 @@ impl Holder {
         matches!(self.state, State::Starting(_) | State::Playing(_))
     }
 
-    /// What to show in place of Segno's echo of it.
-    pub fn here(&self) -> Option<Here> {
+    /// What to show in place of Segno's echo of it, next to this queue.
+    pub fn here(&self, shown: Option<&Queue>) -> Option<Here> {
         match &self.state {
             State::Playing(playing) => {
+                let index = shown.and_then(|queue| playing.row(queue));
                 let song_id = playing.list.song_id(playing.index)?.to_owned();
                 let gain = Some(playing.gain);
-                Some(Here { index: playing.index, song_id, place: playing.place, playing: true, gain })
+                Some(Here { index, song_id, place: playing.place, playing: true, gain })
             }
             State::Leaving(leaving) => {
                 let place = leaving.bodies.iter().rev().find_map(|body| match body {
@@ -554,8 +560,9 @@ impl Holder {
                 })?;
                 let still =
                     Anchor { position_ms: place.ms, at: leaving.since, running: false, duration_ms: 0 };
+                let shown = shown.filter(|queue| queue.id == leaving.grant.queue_id);
                 Some(Here {
-                    index: place.index,
+                    index: shown.and_then(|queue| nearest(queue, &place.song_id, place.index)),
                     song_id: place.song_id,
                     place: still,
                     playing: false,
@@ -563,6 +570,14 @@ impl Holder {
                 })
             }
             State::Following | State::Starting(_) => None,
+        }
+    }
+
+    /// The place in the queue here, for what has no row in the shown one.
+    pub fn index(&self) -> Option<usize> {
+        match &self.state {
+            State::Playing(playing) => Some(playing.index),
+            _ => None,
         }
     }
 
@@ -2049,6 +2064,18 @@ impl Playing {
         self.todo.push_back(Started { index, song_id, start, cause, command });
     }
 
+    /// The row of the song that plays, in a list that may be older or newer than the one here.
+    fn row(&self, shown: &Queue) -> Option<usize> {
+        let song_id = self.list.song_id(self.index).filter(|_| shown.id == self.grant.queue_id)?;
+        // Of two copies Segno's place is the right one, unless the view is from before Segno was told of this start.
+        let is_told = self.told.as_ref().is_some_and(|told| told.start == self.start);
+        let is_there = shown.items.get(shown.current_index).is_some_and(|id| id == song_id);
+        if is_told && is_there && shown.version >= self.version {
+            return Some(shown.current_index);
+        }
+        nearest(shown, song_id, self.index)
+    }
+
     /// Why the song that plays started, when Segno was not told of it.
     fn untold(&self) -> Option<Cause> {
         if self.told.as_ref().is_some_and(|told| told.start == self.start) {
@@ -2599,8 +2626,8 @@ mod tests {
         let goes_on = |run: &Run, index, ms, lease| {
             run.holder.goes_on(run.now, &grant(lease), &queue(index, 9, place(ms)))
         };
-        let here = run.holder.here().unwrap();
-        let (index, ms) = (here.index, here.place.position(run.now));
+        let here = run.holder.here(None).unwrap();
+        let (index, ms) = (run.holder.index().unwrap(), here.place.position(run.now));
         assert!(goes_on(&run, index, ms, "ls_1"));
         assert!(!goes_on(&run, index + 1, ms, "ls_1"), "another song");
         assert!(!goes_on(&run, index, ms + 20_000, "ls_1"), "another place");
@@ -3555,10 +3582,10 @@ mod tests {
         let mut run = Run::playing(0);
         run.press(Press::Next);
         run.now.0 += 4_000;
-        assert_eq!(run.holder.here().unwrap().place.position(run.now), 0);
+        assert_eq!(run.holder.here(None).unwrap().place.position(run.now), 0);
         run.sounds();
         run.now.0 += 1_000;
-        assert_eq!(run.holder.here().unwrap().place.position(run.now), 1_000);
+        assert_eq!(run.holder.here(None).unwrap().place.position(run.now), 1_000);
         run.now.0 += SILENT_MS;
         run.holder.time(run.now, &mut run.out);
         assert!(run.out.contains(&Effect::Notify(Notice::PlaybackFailed(player::Reason::NoOutput))));
@@ -3582,7 +3609,7 @@ mod tests {
             }
             whole
         };
-        let gain = |run: &Run| run.holder.here().unwrap().gain.map(|gain| gain.db);
+        let gain = |run: &Run| run.holder.here(None).unwrap().gain.map(|gain| gain.db);
         let mut run = Run::new();
         run.holder.granted(run.now, grant("ls_1"), None, &mut run.out);
         run.read(Ok(list(1, ["x", "x", "y", "y"])));
@@ -3901,7 +3928,7 @@ mod tests {
             let told_player = run.out.iter().any(|effect| matches!(effect, Effect::Sound(Sound::SetNext(_))));
             run.out.clear();
             run.holder.heard(run.now, &advanced, &mut run.out);
-            (run.holder.here().unwrap().song_id, run.loaded().map(|it| it.0), told_player)
+            (run.holder.here(None).unwrap().song_id, run.loaded().map(|it| it.0), told_player)
         };
         let shown = |song: &str| song.to_owned();
         assert_eq!(edited(serde_json::json!(["a", "z", "b", "c"]), 0), (shown("z"), Some("z".into()), true));
@@ -4096,10 +4123,10 @@ mod tests {
             run.holder.heard(run.now, &Heard::Waiting(start), &mut run.out);
         }
         assert!(!run.out.iter().any(|effect| matches!(effect, Effect::Notify(_))), "{:?}", run.out);
-        let here = run.holder.here().unwrap().place;
+        let here = run.holder.here(None).unwrap().place;
         assert!(!here.running && here.position_ms <= REPORT_MS, "{here:?}");
         run.holder.heard(run.now, &Heard::Place { start, ms: 1_500 }, &mut run.out);
-        assert!(run.holder.here().unwrap().place.running);
+        assert!(run.holder.here(None).unwrap().place.running);
         run.holder.heard(run.now, &Heard::Waiting(start), &mut run.out);
         run.now.0 += START_MS;
         run.holder.time(run.now, &mut run.out);

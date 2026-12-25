@@ -52,7 +52,8 @@ impl About {
 /// The song at the queue's place, whichever device plays it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Now {
-    pub index: usize,
+    /// Its row in the list. `None`: it plays here and is not in that list (REQ-CON-01).
+    pub index: Option<usize>,
     pub song_id: String,
     pub title: String,
     pub artist_name: String,
@@ -197,7 +198,7 @@ impl State {
         let shown = view.queue.as_ref().and_then(|queue| {
             let now = queue.now.as_ref()?;
             Some(Now {
-                index: queue.current_index,
+                index: Some(queue.current_index),
                 song_id: now.song_id.clone(),
                 title: now.title.clone(),
                 artist_name: now.artist_name.clone(),
@@ -211,8 +212,8 @@ impl State {
         });
         // This computer is ahead of Segno's view while it changes the song.
         let here = imp.here.borrow().as_ref().and_then(|here| {
-            if shown.as_ref().is_some_and(|now| now.song_id == here.song_id) {
-                return None;
+            if let Some(now) = shown.as_ref().filter(|now| now.song_id == here.song_id) {
+                return Some(Now { index: here.index, ..now.clone() });
             }
             let song = songs.get(&here.song_id)?;
             Some(Now {
@@ -246,6 +247,12 @@ impl State {
 
     pub fn now(&self) -> Ref<'_, Option<Now>> {
         self.imp().now.borrow()
+    }
+
+    /// Where the music is in the list: the song's row, or Segno's place while the song has none.
+    pub fn stands_at(&self) -> Option<usize> {
+        let row = self.now().as_ref()?.index;
+        row.or_else(|| self.imp().view.borrow().queue.as_ref().map(|queue| queue.current_index))
     }
 
     pub fn place(&self) -> Option<Anchor> {

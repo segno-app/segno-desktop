@@ -162,7 +162,7 @@ async fn plays_an_album_and_hands_it_over_and_back() {
         move |view: &LiveView, here: Option<&Here>| {
             state(view) == Some((index, QueueState::Playing))
                 && holder(view) == ME
-                && here.is_some_and(|here| here.index == index)
+                && here.is_some_and(|here| here.index == Some(index))
         }
     };
     app.press(load, "playing", plays(1)).await;
@@ -313,7 +313,7 @@ async fn an_outage() {
         move |view: &LiveView, here: Option<&Here>| {
             state(view) == Some((index, QueueState::Playing))
                 && holder(view) == ME
-                && here.is_some_and(|it| it.index == index)
+                && here.is_some_and(|it| it.index == Some(index))
         }
     };
     let counted = async |wanted: u64, otherwise: &str| {
@@ -333,7 +333,7 @@ async fn an_outage() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     way.open.send_replace(false);
     app.until("at the second song, unseen", |view, here| {
-        state(view).unwrap().0 == 0 && here.is_some_and(|here| here.index == 1)
+        state(view).unwrap().0 == 0 && here.is_some_and(|here| here.index == Some(1))
     })
     .await;
     tokio::time::sleep(Duration::from_secs(4)).await;

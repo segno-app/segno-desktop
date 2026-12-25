@@ -196,6 +196,10 @@ final class PlayerTests {
     live.here = here(2, 0)
     try await say(.live(live: live))
     #expect(music.now?.title == "Song s3" && music.now?.entry.index == 2)
+    // It was taken out of the queue, and plays on for a moment.
+    live.here?.index = nil
+    try await say(.live(live: live))
+    #expect(music.now?.title == "Song s3" && music.now?.entry.index == nil)
   }
 
   /// §7.7: a queue that ran out stands at its first song, and Play starts it again. The core does that.
@@ -224,20 +228,23 @@ final class PlayerTests {
     #expect(music.now?.entry.songID == "s2")
   }
 
-  /// While a DJ takes the album that was heard out of the queue, the place still counts it.
-  @Test func theAlbumOfASongWhosePlaceIsOfTheListBefore() {
+  /// While a DJ takes the album that was heard out of the queue, the song may be in no list for a moment.
+  @Test func theAlbumOfTheSongThatPlaysHere() {
     let on = OnNow()
     var live = Live.sample(state: .playing, here: here(1, 0), holder: "mac", station: "liked")
     live.queue?.items = ["s2", "s3", "s4"]
     live.queue?.albumIds = ["al2", "al3", "al3"]
+    live.here?.index = 0
     on.follow(live, ownDevice: "mac")
     #expect(on.song == OnNow.Song(songID: "s2", albumID: "al2") && on.albumID == "al2")
-    // Of two that are alike, the one at the place.
+    // Of two that are alike, the one that plays.
     live.queue?.items = ["s2", "s2", "s4"]
+    live.here?.index = 1
     on.follow(live, ownDevice: "mac")
     #expect(on.albumID == "al3")
     // Not in the list at all.
     live.queue?.items = ["s4", "s5", "s6"]
+    live.here?.index = nil
     on.follow(live, ownDevice: "mac")
     #expect(on.albumID == "al2")
     live.queue?.now = nil

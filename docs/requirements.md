@@ -43,7 +43,7 @@ tries it by hand or by ear.
 
 | Id | For | Requirement | Check |
 |---|---|---|---|
-| REQ-CON-01 | C | The app always shows Segno's live view: queue, current song, position, state, playing device. An older answer never replaces a newer state. | T |
+| REQ-CON-01 | C | The app always shows Segno's live view: queue, current song, position, state, playing device. An older answer never replaces a newer state. The playing song is marked at its own row of the list that is shown, or at none. | T |
 | REQ-CON-02 | C | The position runs on between updates from Segno's `positionMsAt` and `serverTime`, so a wrong clock on this computer does not matter. While a song that is to play here still loads, it stands still where the song will begin, unless another device plays on until then. | T |
 | REQ-CON-03 | C | **Controls act where the music plays.** While this computer holds the lease, Pause, Next, Previous and Seek act here at once and are then written to Segno. Otherwise they go to Segno as commands. Play always goes to Segno. | T, S |
 | REQ-CON-04 | C | The app never starts music by itself: not at start, on waking, on reconnecting or on coming to the front. It plays only with a lease from Segno. | T |
