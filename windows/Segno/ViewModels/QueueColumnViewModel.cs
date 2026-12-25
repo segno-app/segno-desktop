@@ -235,13 +235,13 @@ public sealed class QueueColumnViewModel : ViewModelBase
     public void Drop(AppDrag drag, int gap)
     {
         if (drag.IsMove) Music.Move(drag.Entries, gap);
-        else if (drag.Source is { } source) _services.Actions.Insert(source, gap);
+        else if (drag.Songs is { } songs) _services.Actions.Insert(songs, gap);
     }
 
     /// <summary>A drop on the empty queue only adds. Nothing starts, and a DJ stays on.</summary>
     public void DropToAdd(AppDrag drag)
     {
-        if (drag.Source is { } source) _services.Actions.AddToQueue(source);
+        if (drag.Songs is { } songs) _services.Actions.AddToQueue(songs);
     }
 
     /// <summary>A new queue of the songs from this header on.</summary>

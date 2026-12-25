@@ -6,6 +6,10 @@ namespace Segno.Core;
 /// <summary>The core's notices, failures and headings in words.</summary>
 public static class Words
 {
+    private const string Gone = "It has been removed from the library.";
+    private const string NotUnderstood = "Segno gave an answer that the app does not understand.";
+    private const string NoAnswer = "Segno did not answer.";
+
     public static string Of(Notice notice) => notice switch
     {
         Notice.DidNotRespond said => $"“{said.Device}” did not respond",
@@ -22,6 +26,10 @@ public static class Words
         Notice.Skipped said => $"“{said.Title}” cannot be played, so it was skipped",
         Notice.NoOutput => "There is no sound output, so the music is paused",
         Notice.NotRated => "The rating could not be saved",
+        Notice.NotAdded { Why: AddFailure.Gone } => Gone,
+        Notice.NotAdded { Why: AddFailure.Failed } => NotUnderstood,
+        Notice.NotAdded { Why: AddFailure.Empty } => "There are no songs in it.",
+        Notice.NotAdded => NoAnswer,
         _ => "Something went wrong in the app. The details are in its log",
     };
 
@@ -41,9 +49,9 @@ public static class Words
 
     public static string Of(Exception error) => error switch
     {
-        ReadException.Gone => "It has been removed from the library.",
-        ReadException.Failed => "Segno gave an answer that the app does not understand.",
-        _ => "Segno did not answer.",
+        ReadException.Gone => Gone,
+        ReadException.Failed => NotUnderstood,
+        _ => NoAnswer,
     };
 
     public static string Of(Heading heading) => heading switch

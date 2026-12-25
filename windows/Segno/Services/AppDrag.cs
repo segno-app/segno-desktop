@@ -1,4 +1,5 @@
 using Segno.Core;
+using Segno.Client;
 using Segno.WinUI.Pages;
 
 namespace Segno.WinUI.Services;
@@ -18,12 +19,12 @@ public sealed record AppDrag
     public IReadOnlyList<QueueEntry> Entries { get; private init; } = [];
 
     /// <summary>From the library.</summary>
-    public Source? Source { get; private init; }
+    public Songs? Songs { get; private init; }
 
     /// <summary>At the pointer, with the cover (Views/DragPicture.cs).</summary>
     public string Title { get; private init; } = "";
     public string? CoverId { get; private init; }
-    public bool IsArtist => Source is Source.OfArtist;
+    public bool IsArtist => Songs is Songs.Artist;
 
     public bool IsMove => Entries.Count > 0;
 
@@ -36,21 +37,21 @@ public sealed record AppDrag
 
     public static AppDrag ForAlbum(AlbumItem album) => ForAlbum(album.Id, album.Name, album.CoverId);
 
-    public static AppDrag ForAlbum(string id, string name, string? cover) => Adding(new Source.OfAlbum(id), name, cover);
+    public static AppDrag ForAlbum(string id, string name, string? cover) => Adding(new Songs.Album(id), name, cover);
 
     public static AppDrag ForDisc(string albumId, int disc, string title, string? cover) =>
-        Adding(new Source.OfAlbum(albumId, disc), title, cover);
+        Adding(new Songs.Disc(albumId, (uint)disc), title, cover);
 
-    public static AppDrag ForPlaylist(string id, string name, string? cover) => Adding(new Source.OfPlaylist(id), name, cover);
+    public static AppDrag ForPlaylist(string id, string name, string? cover) => Adding(new Songs.Playlist(id), name, cover);
 
     public static AppDrag ForArtist(ArtistItem artist) => ForArtist(artist.Artist.Id, artist.Name, artist.CoverId);
 
-    public static AppDrag ForArtist(string id, string name, string? cover) => Adding(new Source.OfArtist(id), name, cover);
+    public static AppDrag ForArtist(string id, string name, string? cover) => Adding(MusicActions.AllOf(id), name, cover);
 
     /// <summary>A row, or the selected rows in list order: with the first one's cover.</summary>
     public static AppDrag ForSongs(IReadOnlyList<(string Id, string Title)> songs, string? cover) => Adding(
-        new Source.OfSongs(songs.Select(song => song.Id).ToList()),
+        new Songs.Ids(songs.Select(song => song.Id).ToArray()),
         songs.Count == 1 ? songs[0].Title : Formatting.Count(songs.Count, "song", "songs"), cover);
 
-    private static AppDrag Adding(Source source, string title, string? cover) => new() { Source = source, Title = title, CoverId = cover };
+    private static AppDrag Adding(Songs songs, string title, string? cover) => new() { Songs = songs, Title = title, CoverId = cover };
 }

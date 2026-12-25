@@ -21,8 +21,8 @@ public sealed class PlaylistPageViewModel : LibraryPage
     {
         _playlist = playlist;
         PlayPrimary = new RelayCommand(() => Services.Actions.Play(_playlist));
-        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(new Source.OfPlaylist(_playlist.Id)));
-        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(new Source.OfPlaylist(_playlist.Id)));
+        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(new Songs.Playlist(_playlist.Id)));
+        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(new Songs.Playlist(_playlist.Id)));
         Shuffle = new RelayCommand(() => Services.Actions.Shuffle(_songs, _playlist.Name));
         ShowColour();
         Rebuild();

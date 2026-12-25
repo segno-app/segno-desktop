@@ -50,8 +50,8 @@ public sealed class AlbumPageViewModel : LibraryPage
         ShowFacts();
         PlayPrimary = new RelayCommand(RunPrimary);
         PlayFromStart = new RelayCommand(() => Services.Actions.PlayAlbum(_id));
-        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(new Source.OfAlbum(_id)));
-        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(new Source.OfAlbum(_id)));
+        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(new Songs.Album(_id)));
+        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(new Songs.Album(_id)));
         ShowArtist = new RelayCommand(() => Services.OpenArtist(ArtistId!, ArtistName), () => ArtistId is not null);
         Shuffle = new RelayCommand(() => Services.Actions.Shuffle(_page?.Songs ?? [], AlbumTitle));
         Rebuild();

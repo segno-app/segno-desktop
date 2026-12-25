@@ -61,8 +61,8 @@ public sealed class ArtistPageViewModel : LibraryPage
         PlayNewest = new RelayCommand(() => Services.Actions.PlayArtist(_id, ArtistOrder.Newest));
         PlayBest = new RelayCommand(() => Services.Actions.PlayArtist(_id, ArtistOrder.Best));
         Shuffle = new RelayCommand(() => Services.Actions.PlayArtist(_id, shuffle: true));
-        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(new Source.OfArtist(_id)));
-        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(new Source.OfArtist(_id)));
+        PlayNext = new RelayCommand(() => Services.Actions.PlayNext(MusicActions.AllOf(_id)));
+        AddToQueue = new RelayCommand(() => Services.Actions.AddToQueue(MusicActions.AllOf(_id)));
         ToggleOrder = new RelayCommand(() =>
         {
             _newestFirst = !_newestFirst;

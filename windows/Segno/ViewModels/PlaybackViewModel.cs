@@ -46,8 +46,8 @@ public sealed class PlaybackViewModel : ViewModelBase
         Music.VolumeChanged += RaiseVolume;
         Music.Said += notice =>
         {
-            // Skipped and NotRated are no answer to a press of the player.
-            if (notice is not (Notice.Disliked or Notice.Skipped or Notice.NotRated)) EndSkip();
+            // Skipped, NotRated and NotAdded are no answer to a press of the player.
+            if (notice is not (Notice.Disliked or Notice.Skipped or Notice.NotRated or Notice.NotAdded)) EndSkip();
             if (notice is not Notice.Disliked taken) Say(Words.Of(notice));
             else if (_disliking is { } what && what.AlbumId == taken.AlbumId) ShowToast(what, undone: false);
         };

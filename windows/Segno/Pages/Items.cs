@@ -17,8 +17,8 @@ public sealed class AlbumItem
         Open = new RelayCommand(() => services.OpenAlbum(album));
         Play = new RelayCommand(() => services.Actions.Play(album));
         PlayFromStart = new RelayCommand(() => services.Actions.PlayAlbum(album.Id));
-        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Source.OfAlbum(album.Id)));
-        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Source.OfAlbum(album.Id)));
+        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Songs.Album(album.Id)));
+        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Songs.Album(album.Id)));
         ShowArtist = new RelayCommand(() => services.OpenArtist(ArtistId!, album.ArtistName), () => ArtistId is not null);
     }
 
@@ -107,8 +107,8 @@ public sealed class ArtistItem
         PlayNewest = new RelayCommand(() => services.Actions.PlayArtist(artist.Id, ArtistOrder.Newest));
         PlayBest = new RelayCommand(() => services.Actions.PlayArtist(artist.Id, ArtistOrder.Best));
         Shuffle = new RelayCommand(() => services.Actions.PlayArtist(artist.Id, shuffle: true));
-        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Source.OfArtist(artist.Id)));
-        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Source.OfArtist(artist.Id)));
+        PlayNext = new RelayCommand(() => services.Actions.PlayNext(MusicActions.AllOf(artist.Id)));
+        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(MusicActions.AllOf(artist.Id)));
         _services = services;
     }
 
@@ -144,8 +144,8 @@ public sealed class PlaylistItem
         Open = new RelayCommand(() => services.OpenPlaylist(playlist));
         Play = new RelayCommand(() => services.Actions.Play(playlist));
         PlayFromStart = new RelayCommand(() => services.Actions.PlayPlaylist(playlist.Id));
-        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Source.OfPlaylist(playlist.Id)));
-        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Source.OfPlaylist(playlist.Id)));
+        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Songs.Playlist(playlist.Id)));
+        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Songs.Playlist(playlist.Id)));
     }
 
     private readonly AppServices _services;
@@ -185,8 +185,8 @@ public sealed class SongItem
         _services = services;
         Siblings = [this];
         Play = new RelayCommand(() => play(this));
-        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Source.OfSongs([song.Id])));
-        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Source.OfSongs([song.Id])));
+        PlayNext = new RelayCommand(() => services.Actions.PlayNext(new Songs.Ids([song.Id])));
+        AddToQueue = new RelayCommand(() => services.Actions.AddToQueue(new Songs.Ids([song.Id])));
         ShowAlbum = new RelayCommand(
             () => services.OpenAlbum(song.AlbumId!, song.AlbumName, song.CoverId),
             () => song.AlbumId is not null);
@@ -237,10 +237,10 @@ public sealed class SongItem
 
     /// <summary>Play next / Add to queue for several songs at once (a selection), in their order.</summary>
     public void PlayNextAll(IReadOnlyList<SongItem> songs) =>
-        _services.Actions.PlayNext(new Source.OfSongs(songs.Select(item => item.Id).ToList()));
+        _services.Actions.PlayNext(new Songs.Ids(songs.Select(item => item.Id).ToArray()));
 
     public void AddAllToQueue(IReadOnlyList<SongItem> songs) =>
-        _services.Actions.AddToQueue(new Source.OfSongs(songs.Select(item => item.Id).ToList()));
+        _services.Actions.AddToQueue(new Songs.Ids(songs.Select(item => item.Id).ToArray()));
 
     /// <summary>Makes <paramref name="songs"/> one list (Siblings) and hands it back.</summary>
     public static IReadOnlyList<SongItem> Link(IReadOnlyList<SongItem> songs)

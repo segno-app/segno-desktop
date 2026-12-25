@@ -197,6 +197,13 @@ public sealed class CoreTests
     public void ADevelopmentBuildSignsInToTestServersOnly(string address, bool may) =>
         Assert.Equal(may, AppPaths.IsTestServer(address, "test-one, test-two"));
 
+    [Theory]
+    [InlineData(AddFailure.NoAnswer, "Segno did not answer.")]
+    [InlineData(AddFailure.Gone, "It has been removed from the library.")]
+    [InlineData(AddFailure.Failed, "Segno gave an answer that the app does not understand.")]
+    [InlineData(AddFailure.Empty, "There are no songs in it.")]
+    public void WhatWasNotAddedHasItsReason(AddFailure why, string words) => Assert.Equal(words, Words.Of(new Notice.NotAdded(why)));
+
     [Fact]
     public void WithoutNamedServersOnlyThisComputerIsOne()
     {
