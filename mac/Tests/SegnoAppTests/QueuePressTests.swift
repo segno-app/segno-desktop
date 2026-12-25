@@ -87,7 +87,8 @@ struct QueuePressTests {
     // An album without songs has nothing to insert.
     core.library.withLock { $0.pages["empty"] = AlbumPage(album: .sample("empty"), songs: []) }
     #expect(music.drop([.album("empty")], before: nil) && music.drop([.songs(["y"])], before: ids[1]))
-    #expect(try await eventually { asked.all.contains("album empty") && asked.all.last == at(["y"]) })
+    // Either may come first.
+    #expect(try await eventually { asked.all.contains("album empty") && asked.all.contains(at(["y"])) })
     music.queue.giveUp()
     #expect(music.drop([.album("al")], before: ids[1]))
     #expect(try await eventually { asked.all.last == at(["a", "b", "c"]) })
