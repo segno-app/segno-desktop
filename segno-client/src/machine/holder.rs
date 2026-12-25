@@ -958,6 +958,7 @@ impl Holder {
                 self.give_up(now, "cannot_play", None, out);
             }
             State::Starting(_) => self.pause_start(now, None, out),
+            State::Playing(playing) if playing.unchecked => self.fall_silent(now, "cannot_play", out),
             State::Playing(_) => self.pause(now, None, Sound::Stop, out),
             // A Pause just before may still fade out, also when Segno has answered it.
             State::Leaving(_) | State::Following => out.push(Effect::Sound(Sound::Stop)),
@@ -1136,14 +1137,23 @@ impl Holder {
         self.is_known(playing.version);
     }
 
-    /// A routed start sounded, but Segno did not confirm it in time, and another device may play. Only a refusal cannot
+    /// The music ends here by itself. A routed start that Segno has not confirmed yet is refused with `why`: a pause would
+    /// confirm a takeover, and nothing would play anywhere.
+    fn fall_silent(&mut self, now: Steady, why: &'static str, out: &mut Effects) {
+        match &self.state {
+            State::Playing(playing) if playing.deadline.is_some() => self.not_confirmed(now, why, out),
+            _ => self.pause(now, None, Sound::Stop, out),
+        }
+    }
+
+    /// A routed start sounded, but Segno has not confirmed it, and another device may play. Only a refusal cannot
     /// confirm a takeover by itself (§7.9.9). When it gets through all the same, the start had arrived and the lease is
     /// ours to end.
-    fn not_confirmed(&mut self, now: Steady, out: &mut Effects) {
+    fn not_confirmed(&mut self, now: Steady, why: &'static str, out: &mut Effects) {
         let State::Playing(playing) = std::mem::take(&mut self.state) else { return };
         out.push(Effect::Sound(Sound::Stop));
         let here = playing.here(now);
-        let refused = playing.start_command.map(|id| (id, Some("cannot_play")));
+        let refused = playing.start_command.map(|id| (id, Some(why)));
         let bodies = [Body::Heartbeat { ms: here.ms }, Body::Paused(Some(here))];
         self.leave(now, playing.grant, bodies, refused, None, out);
         self.is_known(playing.version);
@@ -1159,7 +1169,7 @@ impl Holder {
         }
         match &self.state {
             State::Starting(_) => self.give_up(now, "cannot_play", None, out),
-            State::Playing(_) => self.pause(now, None, Sound::Stop, out),
+            State::Playing(_) => self.fall_silent(now, "cannot_play", out),
             State::Leaving(_) | State::Following => self.empty(out),
         }
         if let State::Leaving(leaving) = &mut self.state {
@@ -1250,20 +1260,16 @@ impl Holder {
                     return;
                 }
                 let notice = Notice::PlaybackFailed(reason);
+                let why = if reason == player::Reason::NoOutput { "cannot_play" } else { "song_unavailable" };
                 match &mut self.state {
                     State::Starting(starting) if starting.step.as_ref().is_ok_and(|it| it.start == start) => {
-                        let why = if reason == player::Reason::NoOutput {
-                            "cannot_play"
-                        } else {
-                            "song_unavailable"
-                        };
                         self.give_up(now, why, Some(notice), out);
                     }
                     State::Playing(playing) if playing.start == start => {
                         playing.set_place(now, ms);
                         playing.place.running = false;
                         out.push(Effect::Notify(notice));
-                        self.pause(now, None, Sound::Stop, out);
+                        self.fall_silent(now, why, out);
                     }
                     _ => {}
                 }
@@ -1321,7 +1327,9 @@ impl Holder {
                 let back = playing.unheard == Some(Cause::Previous);
                 let before = playing.list.previous(index).filter(|_| back);
                 let next = before.or_else(|| playing.list.next(index));
-                if failed >= TOO_MANY || next == Some(index) {
+                // The end of the queue would confirm a takeover as well, see `fall_silent`.
+                let is_unconfirmed = next.is_none() && playing.deadline.is_some();
+                if failed >= TOO_MANY || next == Some(index) || is_unconfirmed {
                     return false;
                 }
                 let title = playing.list.title(index).to_owned();
@@ -1779,7 +1787,7 @@ impl Holder {
                 playing.turn_to(now, index, start, 0, Cause::Resume, command);
                 self.sound(0, out);
             }
-            None => self.not_confirmed(now, out),
+            None => self.not_confirmed(now, "cannot_play", out),
         }
     }
 
@@ -1817,14 +1825,14 @@ impl Holder {
             }
             State::Playing(playing) => {
                 if playing.deadline.is_some_and(|deadline| now >= deadline) {
-                    return self.not_confirmed(now, out);
+                    return self.not_confirmed(now, "cannot_play", out);
                 }
                 if now.since(playing.moved) >= playing.longest_silence() {
                     playing.place.running = false;
                     let is_late = playing.loading;
                     let no_output = Notice::PlaybackFailed(player::Reason::NoOutput);
                     out.push(Effect::Notify(if is_late { Notice::DidNotStart } else { no_output }));
-                    return self.pause(now, None, Sound::Stop, out);
+                    return self.fall_silent(now, "cannot_play", out);
                 }
                 if playing.flying.as_ref().is_some_and(|(.., until)| now >= *until)
                     && let Some((_, sent, _)) = playing.flying.take()
@@ -3585,6 +3593,85 @@ mod tests {
             matches!(confirmed.write().body, Body::Paused(Some(_))),
             "it had arrived: the lease is ours to end"
         );
+    }
+
+    /// REQ-CON-08: the other device plays on when the sound here ends before Segno has confirmed the takeover. The sender
+    /// of any other start hears that it failed.
+    #[test]
+    fn a_start_that_ends_before_it_is_confirmed_is_refused() {
+        type Ends = fn(&mut Run);
+        let ends: [(&str, Ends, &str); 6] = [
+            ("no output", |run| run.fails(Reason::NoOutput), "cannot_play"),
+            ("a stream that broke off", |run| run.fails(Reason::Broken), "song_unavailable"),
+            (
+                "no place",
+                |run| {
+                    run.now.0 += SILENT_MS;
+                    run.holder.time(run.now, &mut run.out);
+                },
+                "cannot_play",
+            ),
+            ("sleep", |run| run.holder.slept(run.now, &mut run.out), "cannot_play"),
+            ("quit", |run| run.holder.let_go(run.now, &mut run.out), "cannot_play"),
+            ("headphones", |run| run.holder.pause_only_here(run.now, &mut run.out), "cannot_play"),
+        ];
+        for action in ["takeover", "play"] {
+            for (what, end, why) in ends {
+                let what = format!("{action}, {what}");
+                let begin = || {
+                    let mut run = Run::new();
+                    let place = serde_json::json!({ "currentIndex": 1, "positionMs": 0 });
+                    run.command(command(action, Some("ls_2"), place));
+                    run.read(Ok(with_songs(queue(1, 4, none()))));
+                    run.sounds();
+                    run
+                };
+                let mut run = begin();
+                run.written(Err(WriteFailure::NoAnswer));
+                end(&mut run);
+                assert!(run.is_silenced(), "{what}");
+                let write = run.write();
+                if what == "play, headphones" {
+                    // The user ended it. The start did not fail.
+                    assert_eq!(write.command, Some(("c_9".into(), None)));
+                    continue;
+                }
+                assert_eq!(write.command, Some(("c_9".into(), Some(why))), "{what}");
+                assert!(matches!(write.body, Body::Heartbeat { .. }), "{what}: a pause would confirm it");
+                run.written(Err(WriteFailure::Lost));
+                assert!(run.last_write().is_none() && run.is_following(), "{what}");
+
+                // Once it is confirmed, Segno gets the place.
+                let mut run = begin();
+                run.written(Ok(queue(1, 5, none())));
+                end(&mut run);
+                let write = run.write();
+                assert!(matches!(write.body, Body::Paused(Some(_))) && write.command.is_none(), "{what}");
+            }
+        }
+    }
+
+    /// REQ-CON-08: the end of the queue would confirm the takeover as well.
+    #[test]
+    fn a_damaged_last_song_refuses_a_start_that_is_not_confirmed() {
+        for is_confirmed in [false, true] {
+            let mut run = Run::new();
+            let place = serde_json::json!({ "currentIndex": 3, "positionMs": 0 });
+            run.command(command("takeover", Some("ls_2"), place));
+            run.read(Ok(with_songs(queue(3, 4, none()))));
+            run.sounds();
+            run.written(if is_confirmed { Ok(queue(3, 5, none())) } else { Err(WriteFailure::NoAnswer) });
+            run.fails(Reason::Unplayable);
+            let skipped = run.out.iter().any(|it| matches!(it, Effect::Notify(Notice::Skipped { .. })));
+            assert_eq!(skipped, is_confirmed);
+            let write = run.write();
+            if is_confirmed {
+                assert_eq!(write.command, None);
+            } else {
+                assert!(matches!(write.body, Body::Heartbeat { .. }), "{:?}", write.body);
+                assert_eq!(write.command, Some(("c_9".into(), Some("song_unavailable"))));
+            }
+        }
     }
 
     #[test]

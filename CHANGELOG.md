@@ -3,6 +3,10 @@
 All three apps share one version number. Each entry says which of them it is about, unless it is all.
 The number in `Cargo.toml` is raised to that of the next release just before it.
 
+## 0.4.1 (not released yet)
+
+- When a device can't play the music it was given, the music stays on the device where it was.
+
 ## 0.4.0
 
 The first public version of Segno for Linux, Windows and Mac.
