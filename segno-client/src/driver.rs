@@ -559,7 +559,7 @@ impl Driver {
             media: Arc::new(SongMedia {
                 http: self.http.clone(),
                 song_id: cue.song_id,
-                is_flac: cue.is_flac,
+                suffix: cue.suffix,
                 runtime: tokio::runtime::Handle::current(),
             }),
         };

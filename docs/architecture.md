@@ -380,8 +380,9 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
 
 - `segno-player-mpv` runs libmpv on one thread of its own and turns its events into the list above. All knowledge of
   mpv's playlist entries and event order stays inside.
-- **The core brings the bytes.** The machine names only song, start id and gain; the driver attaches the `Media`, which
-  opens the song at a byte offset and reads. mpv gets it through its stream callbacks, not as a web address. So all
+- **The core brings the bytes.** The machine names only song, file type, start id and gain; the driver attaches the `Media`,
+  which opens the song at a byte offset and reads. `Media::suffix` says what kind of file it is, for a player that picks its
+  decoder by that; Segno may not know it. mpv gets the bytes through its stream callbacks, not as a web address. So all
   network rules exist once: the token, certificates and redirects (REQ-SEC-01, 03). mpv never sees the token.
 - **A stream that breaks off** is opened again at the same byte, only if the file is still the same one (`If-Range`, §6.2;
   an answer other than 206 is refused). It is tried four times within about 5 s, which the player's buffer covers. mpv

@@ -41,7 +41,7 @@ struct Song {
     title: String,
     duration_ms: u64,
     gain: ReplayGain,
-    is_flac: bool,
+    suffix: Option<String>,
 }
 
 impl List {
@@ -57,7 +57,7 @@ impl List {
                     title: song.title.clone(),
                     duration_ms: song.duration_ms,
                     gain: song.replay_gain,
-                    is_flac: song.file.suffix.as_deref() == Some("flac"),
+                    suffix: song.file.suffix.clone(),
                 }),
             }
         };
@@ -72,8 +72,9 @@ impl List {
         self.items.get(index).map(|item| item.song_id.as_str())
     }
 
-    pub fn is_flac(&self, index: usize) -> bool {
-        self.items.get(index).and_then(|item| item.song.as_ref()).is_some_and(|song| song.is_flac)
+    /// `None` when Segno does not know it.
+    pub fn suffix(&self, index: usize) -> Option<&str> {
+        self.items.get(index)?.song.as_ref()?.suffix.as_deref()
     }
 
     /// 0 when Segno does not know it.
@@ -202,6 +203,16 @@ pub mod tests {
             (list("-x", "off").from(0), list("x-", "off").from(1), list("x-", "all").from(1)),
             (Some(1), None, Some(0))
         );
+    }
+
+    /// REQ-SND-01: the player hears which format it gets, or that nobody knows.
+    #[test]
+    fn the_file_type() {
+        let mut answer = answer("abc", "xx-", serde_json::json!({}));
+        answer.songs.get_mut("a").unwrap().file.suffix = Some("opus".into());
+        let list = List::new(&answer);
+        let found = [0, 1, 2, 3].map(|index| list.suffix(index));
+        assert_eq!(found, [Some("opus"), None, None, None]);
     }
 
     #[test]

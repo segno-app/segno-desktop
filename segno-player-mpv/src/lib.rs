@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use segno_client::player::{Command, Event, FADE, Item, Player, Reason, StartId};
+use segno_client::player::{Command, Event, FADE, Item, Media, Player, Reason, StartId};
 use stream::Songs;
 
 /// How often the place is told while a song plays.
@@ -627,7 +627,7 @@ impl Engine {
         let is_same = item.media.song().is_some_and(|song| next.item.media.song() == Some(song));
         // libmpv reads ahead with the options of the current song, and a FLAC has one of its own for seeks. After another
         // format it would lack that, and another format after a FLAC would have it.
-        let has_options = current.entry.item.media.is_flac() == item.media.is_flac();
+        let has_options = is_flac(&*current.entry.item.media) == is_flac(&*item.media);
         (is_same && has_options && !self.mpv.songs.is_broken(next.address)).then_some(next.address)
     }
 
@@ -687,7 +687,7 @@ impl Engine {
         let mut options = format!("af=%{}%{filter}", filter.len());
         // A start of 0 is a seek to libmpv too, which would throw away the end of the song before: what the sound output
         // has not played yet, about a quarter of a second.
-        if item.media.is_flac() {
+        if is_flac(&*item.media) {
             // By the file's own table. Without this FFmpeg tries places until one fits, and each try is a new request.
             options += ",demuxer-lavf-o=fflags=+fastseek";
         }
@@ -983,6 +983,11 @@ fn give_back_freed_memory() {
     unsafe {
         libc::malloc_trim(0);
     }
+}
+
+/// The table in a FLAC file says where to start in the middle. Other formats only guess with theirs.
+fn is_flac(media: &dyn Media) -> bool {
+    media.suffix() == Some("flac")
 }
 
 /// Without null characters, which no text here has.

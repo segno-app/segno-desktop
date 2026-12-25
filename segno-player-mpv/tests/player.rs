@@ -755,8 +755,8 @@ impl Media for Named {
         Some(self.name)
     }
 
-    fn is_flac(&self) -> bool {
-        self.is_flac
+    fn suffix(&self) -> Option<&str> {
+        Some(if self.is_flac { "flac" } else { "mp3" })
     }
 
     fn open(&self) -> Box<dyn Stream> {

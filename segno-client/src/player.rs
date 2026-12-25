@@ -87,9 +87,9 @@ pub trait Media: Send + Sync {
         None
     }
 
-    /// The table in a FLAC file says where to start in the middle. Other formats only guess with theirs.
-    fn is_flac(&self) -> bool {
-        false
+    /// What kind of file it is, as Segno names it: "flac", "mp3", "opus" (§4.5). `None` when Segno does not say.
+    fn suffix(&self) -> Option<&str> {
+        None
     }
 }
 

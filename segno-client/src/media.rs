@@ -28,7 +28,7 @@ const WAITING: usize = 16;
 pub struct SongMedia {
     pub http: Http,
     pub song_id: String,
-    pub is_flac: bool,
+    pub suffix: Option<String>,
     pub runtime: Handle,
 }
 
@@ -37,8 +37,8 @@ impl Media for SongMedia {
         Some(&self.song_id)
     }
 
-    fn is_flac(&self) -> bool {
-        self.is_flac
+    fn suffix(&self) -> Option<&str> {
+        self.suffix.as_deref()
     }
 
     fn open(&self) -> Box<dyn Stream> {
@@ -304,7 +304,8 @@ mod tests {
                 socket.write_all(&SONG[from..end]).await.unwrap();
             }
         });
-        (SongMedia { http, song_id: "so_1".into(), is_flac: true, runtime: Handle::current() }, asked)
+        let (song_id, suffix) = ("so_1".into(), Some("flac".into()));
+        (SongMedia { http, song_id, suffix, runtime: Handle::current() }, asked)
     }
 
     fn rest(stream: &mut dyn Stream) -> Vec<u8> {

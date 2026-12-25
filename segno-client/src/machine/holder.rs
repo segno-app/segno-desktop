@@ -148,7 +148,8 @@ pub struct Cue {
     pub start: StartId,
     pub song_id: String,
     pub gain: Gain,
-    pub is_flac: bool,
+    /// See `player::Media::suffix`.
+    pub suffix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2232,7 +2233,7 @@ impl Leaving {
 
 fn cue(list: &List, index: usize, start: StartId) -> Cue {
     let song_id = list.song_id(index).unwrap_or_default().to_owned();
-    Cue { start, song_id, gain: list.gain(index), is_flac: list.is_flac(index) }
+    Cue { start, song_id, gain: list.gain(index), suffix: list.suffix(index).map(str::to_owned) }
 }
 
 impl Cue {
