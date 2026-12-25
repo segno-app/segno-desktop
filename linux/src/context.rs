@@ -11,12 +11,12 @@ use std::{
 use adw::prelude::*;
 use gtk::glib;
 use segno_client::{
-    api::{Album, LiveView, Playlist, Song},
+    api::{Album, Playlist, Song},
     client::Client,
     library::{Library, Station},
     machine::{
         edit::{Edit, Place, Songs},
-        lane::{ArtistOrder, Load, Press},
+        lane::{ArtistOrder, Load, Press, PressId},
     },
 };
 
@@ -48,19 +48,16 @@ pub struct Context {
     pub deleted: RefCell<HashSet<String>>,
 }
 
-/// Longer than the core waits for an answer (REQ-CON-06): 10 s, and up to 2 s behind an earlier press.
-const LONGEST_ANSWER: Duration = Duration::from_secs(13);
 /// So long Dislike is lit after the press.
 const LIT: Duration = Duration::from_millis(600);
 
-/// An album of a DJ that was skipped or disliked, until Segno has gone on.
+/// Skip Album and Dislike.
 #[derive(Default)]
 pub struct Skips {
-    /// What was live at the press.
-    from: RefCell<Option<Arc<LiveView>>>,
-    is_lit: Cell<bool>,
-    /// Counts the presses, so that an old one's time ends nothing of a newer one.
-    presses: Cell<u32>,
+    /// The press that the core has not said the result of yet (REQ-CON-14).
+    open: Cell<Option<PressId>>,
+    /// The dislike whose button is lit.
+    lit: Cell<Option<PressId>>,
 }
 
 /// A dislike that Segno has not answered yet.
@@ -267,65 +264,27 @@ impl Context {
 
     /// Not again before Segno has skipped the one before: it would skip the next album too.
     pub fn can_skip_album(&self) -> bool {
-        self.state.is_dj() && self.state.now().is_some() && self.skips.from.borrow().is_none()
+        self.state.is_dj() && self.state.now().is_some() && self.skips.open.get().is_none()
     }
 
     /// Dislike was pressed just now.
     pub fn shows_dislike(&self) -> bool {
-        self.skips.is_lit.get()
+        self.skips.lit.get().is_some()
     }
 
-    pub fn skip_album(self: &Rc<Self>) {
+    pub fn skip_album(&self) {
         if self.can_skip_album() {
-            self.wait_for_skip(false);
-            self.press(Press::SkipAlbum);
+            self.skips.open.set(Some(self.client.press(Press::SkipAlbum)));
+            self.state.tell(About::Live);
         }
     }
 
-    fn wait_for_skip(self: &Rc<Self>, is_dislike: bool) {
-        let skips = &self.skips;
-        skips.from.replace(Some(self.state.view()));
-        skips.is_lit.set(is_dislike);
-        let press = skips.presses.get().wrapping_add(1);
-        skips.presses.set(press);
-        self.state.tell(About::Live);
-        let later = |after: Duration, then: fn(&Self)| {
-            let context = Rc::downgrade(self);
-            glib::timeout_add_local_once(after, move || {
-                _ = context
-                    .upgrade()
-                    .filter(|context| context.skips.presses.get() == press)
-                    .map(|context| then(&context));
-            });
-        };
-        if is_dislike {
-            later(LIT, |context| {
-                context.skips.is_lit.set(false);
-                context.state.tell(About::Live);
-            });
-        }
-        // A press that never gets an answer must not wait for ever.
-        later(LONGEST_ANSWER, Self::end_skip);
-    }
-
-    /// Segno has another queue now, or is at another album of it. Songs that somebody adds or removes meanwhile are no
-    /// answer.
-    pub fn follow_skip(&self) {
-        let queue = |view: &LiveView| {
-            let queue = view.queue.as_ref()?;
-            let album = queue.album_ids.get(queue.current_index).cloned().flatten();
-            // A song of no album is skipped alone.
-            Some((queue.id.clone(), album.or_else(|| queue.items.get(queue.current_index).cloned())))
-        };
-        let view = self.state.view();
-        if self.skips.from.borrow().as_ref().is_some_and(|from| queue(from) != queue(&view)) {
-            self.end_skip();
-        }
-    }
-
-    /// Both buttons can be pressed again, also after a press that failed.
-    pub fn end_skip(&self) {
-        if self.skips.from.take().is_some() {
+    /// The core has said what became of a press. Both buttons can be pressed again, whatever it was: the live view shows
+    /// what is true, and a notice has said why it failed.
+    pub fn pressed(&self, id: PressId) {
+        if self.skips.open.get() == Some(id) {
+            self.skips.open.take();
+            self.disliked.take();
             self.state.tell(About::Live);
         }
     }
@@ -340,8 +299,18 @@ impl Context {
         let Some(album_id) = now.album_id else { return };
         let album_name = now.album_name;
         self.disliked.replace(Some(Disliked { station, album_id: album_id.clone(), album_name }));
-        self.wait_for_skip(true);
-        self.press(Press::Dislike { album_id: Some(album_id) });
+        let press = self.client.press(Press::Dislike { album_id: Some(album_id) });
+        self.skips.open.set(Some(press));
+        self.skips.lit.set(Some(press));
+        self.state.tell(About::Live);
+        let context = Rc::downgrade(self);
+        glib::timeout_add_local_once(LIT, move || {
+            let Some(context) = context.upgrade() else { return };
+            if context.skips.lit.get() == Some(press) {
+                context.skips.lit.take();
+                context.state.tell(About::Live);
+            }
+        });
     }
 
     /// Says that Segno took it, and offers to take it back (REQ-QUE-07).

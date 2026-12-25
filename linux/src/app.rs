@@ -420,13 +420,8 @@ impl App {
             let versions = if let Update::Versions(versions) = &update { Some(*versions) } else { None };
             match context.state.take(update) {
                 Some(Update::Notice(Notice::Disliked { album_id })) => context.confirm_dislike(&album_id),
-                Some(Update::Notice(notice)) => {
-                    // These are no answer to a press of the player.
-                    if !matches!(notice, Notice::Skipped { .. } | Notice::NotRated | Notice::NotAdded(_)) {
-                        context.end_skip();
-                    }
-                    context.say(&words::notice(&notice));
-                }
+                Some(Update::Notice(notice)) => context.say(&words::notice(&notice)),
+                Some(Update::Pressed { id, .. }) => context.pressed(id),
                 Some(Update::ReadPageAgain) => {
                     _ = self.shell().map(|shell| shell.read_again());
                     context.read_stations();
@@ -437,7 +432,6 @@ impl App {
                 _ => {}
             }
             context.learn_stations();
-            context.follow_skip();
             versions.inspect(|versions| self.versions_changed(&context, *versions));
             connection.inspect(|connection| self.connection_changed(&context, *connection));
         }
