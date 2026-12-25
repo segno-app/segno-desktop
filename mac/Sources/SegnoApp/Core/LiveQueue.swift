@@ -173,7 +173,7 @@ final class LiveQueue {
     sendHeld()
   }
 
-  /// The core lets go of what it still reads, and says nothing of it. No edit has to wait for that.
+  /// The core is about to let go of what it still reads. It says so too late for an edit that waits: that one goes now.
   func letGo() {
     guard !adds.isEmpty else { return }
     adds = []

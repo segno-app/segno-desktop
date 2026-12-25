@@ -362,8 +362,11 @@ final class PlayerTests {
     live.place = place(30_000, running: false)
     live.canGoBack = true
     try await say(.live(live: live))
+    music.next()
+    music.seek(to: 60_000)
     music.seek(to: 90_000)
-    try await say(.pressed(id: press + 1, outcome: .done))
+    // Next failed, and the first seek gave way to the second.
+    try await say(.pressed(id: press - 2, outcome: .failed), .pressed(id: press - 1, outcome: .givenUp))
     #expect(music.position.place.positionMs == 90_000)
     try await say(.pressed(id: press, outcome: .givenUp))
     #expect(music.position.place.positionMs == 30_000)

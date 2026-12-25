@@ -51,6 +51,8 @@ final class Player {
   @ObservationIgnored fileprivate var levels = 0
   /// Pressed, and Segno has not answered yet.
   @ObservationIgnored fileprivate var dislikes: Dislike?
+  /// The last seek, until the core has said what became of it.
+  @ObservationIgnored fileprivate var seeks: PressID?
   /// The running DJ whose name was asked for.
   @ObservationIgnored fileprivate var askedFor: String?
   @ObservationIgnored fileprivate var reading: Task<Void, Never>?
@@ -106,7 +108,9 @@ extension Music {
     if player.starts?.press == press { player.starts = nil }
     if player.skips == press { (player.skips, player.dislikes) = (nil, nil) }
     queue.ended(press)
-    // The place that a seek asked for. It never came, so nothing else takes it back.
+    guard player.seeks == press else { return }
+    player.seeks = nil
+    // The place that was asked for never came, so nothing else takes it back.
     if outcome != .done { followPlace() }
   }
 
@@ -271,7 +275,7 @@ extension Music {
   func seek(to positionMs: UInt64) {
     guard canSeek else { return }
     position.ask(positionMs)
-    core.press(.seek(positionMs: positionMs))
+    player.seeks = core.press(.seek(positionMs: positionMs))
   }
 
   /// One press for a whole drag, and none when another song has begun meanwhile.
