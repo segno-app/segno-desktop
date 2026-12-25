@@ -40,7 +40,8 @@ web remote and the web player (§7.9.14); per-device transcode policy on the ser
 ### 2.1 Authentication
 
 - `POST /api/v1/auth/login` (§3.1) exchanges username + password + device for a **device token**: opaque, ≥ 256 bits of
-  randomness, base64url, bound to one user and one device. No expiry; revoked by logout, device revocation (the Devices
+  randomness, base64url, bound to one user and one device. It stays valid while it is used (a device unused for a year is
+  signed out, §3.4); revoked by logout, device revocation (the Devices
   page or `segno token revoke`) or a password change (`segno passwd`). The server stores only a hash of it.
 - The same kind of token can be issued on the server without a login (`segno token create`): a new device of the user,
   listed and revoked like any other (§3.4).
@@ -98,7 +99,7 @@ All errors are `application/problem+json` (RFC 9457) with a stable `code`:
 | `unauthorized` | 401 | No, bad or revoked token; wrong credentials at login. |
 | `forbidden` | 403 | Authenticated but not allowed (admin-only, another user's resource). |
 | `insecure_transport` | 403 | Reserved; never sent by this server (HTTP login is always allowed, §14). |
-| `not_found` | 404 | Unknown id or path. |
+| `not_found` | 404 | Unknown id or path. Also a live command, edit or transfer while the user has no queue yet (§7.9.5). |
 | `nothing_to_play` | 404 | Auto-DJ station with no album to play even after its fallbacks, i.e. every album is in `exclude` (§10.1). |
 | `version_conflict` | 409 | `If-Match` mismatch. `current`: the full current resource; `currentKind` names its type: `"queue"` or `"playlist"`. Clients MUST treat `412` the same. |
 | `index_mismatch` | 409 | `409`: a playback write or live command names a song that is not at its index (§7.6, §7.9.5, §7.9.6), with `current`. |
@@ -107,15 +108,16 @@ All errors are `application/problem+json` (RFC 9457) with a stable `code`:
 | `device_offline` | 409 | `POST /live/transfer` to a device without a connection (§7.9.7). `devices`. |
 | `single_release` | 409 | `load` or edit with `order` `newest`/`best` for an artist with fewer than two own albums (§7.9.15). |
 | `cursor_expired` | 410 | Change-feed cursor older than the log (§5.1). |
-| `payload_too_large` | 413 | Over a limit in `/server` `limits`. `limit`. |
+| `payload_too_large` | 413 | Over a limit in `/server` `limits`, or over the 2 MiB request body. `limit`. |
 | `range_not_satisfiable` | 416 | Media Range outside the resource. |
 | `unknown_items` | 422 | Ids that do not exist. `ids: [...]`. |
 | `precondition_required` | 428 | A write that needs `If-Match` or `Segno-Lease` came without it. |
 | `rate_limited` | 429 | `Retry-After`. Too many failed sign-ins from this address (§3.1). |
-| `unavailable` | 503 | Starting, shutting down, or a transcode that is still being produced (§6.3). `Retry-After`. |
+| `unavailable` | 503 | A transcode that is still being produced (§6.3), or a song file that changed on disk and is being scanned again (§6.1). `Retry-After`. |
+| `internal` | 500 | An error in the server; its log has the details. |
 
 Live commands add four `400` codes: `empty_queue` (nothing to play or load, also `next`, `previous`, `seek`, `jump`,
-`transfer`, `skipAlbum` and `dislike` on an empty live queue), `end_of_queue` (`next` at the last item with repeat off),
+`transfer`, `skipAlbum` and `dislike` on an empty live queue), `end_of_queue` (`next` at the last item, unless repeat is `all`),
 `not_station` (`skipAlbum` or `dislike` when the live queue is not a DJ queue) and `cannot_play` (a transfer to a device
 that cannot play, §7.9.17).
 
@@ -129,7 +131,8 @@ partial update `PATCH` (JSON merge patch semantics unless stated); create `POST`
 
 ### 2.5 Pagination
 
-- **Offset lists** (library lists, search): `offset` (default 0), `limit` (default 100, max `limits.pageSize` = 500).
+- **Offset lists** (library lists; search has its own shape, §5.6): `offset` (default 0), `limit` (default 100, max
+  `limits.pageSize` = 500, more is a `400`).
   Response `{ "items": [...], "offset": 0, "limit": 100, "total": 1234, "generation": "g_…" }`. Order is stable for one
   `generation` (§5.1) for content sorts (sorts by user data such as `played` or `rating` can move between pages); if it
   changes between pages the client restarts or relies on the change feed. Derived data (gain, cover renditions, accents,
@@ -191,7 +194,7 @@ partial update `PATCH` (JSON merge patch semantics unless stated); create `POST`
 - Clients MUST NOT order server state by comparing their own clock with server timestamps. Queue ordering uses `version`
   only. Clients MAY estimate `offset = Segno-Server-Time − localNow` for display and to extrapolate a playing position.
 - Ids are opaque strings with a type prefix: `ar_` artist, `al_` album, `so_` song, `pl_` playlist, `q_` queue, `u_` user,
-  `lib_` library, `cv_` cover. Device ids are UUIDs, made by the client at sign-in (§3.1) or by Segno for a token
+  `cv_` cover. A library's id is the one in the config file. Device ids are UUIDs, made by the client at sign-in (§3.1) or by Segno for a token
   issued on the server. Library ids are stable across rescans (§4.4).
 
 ## 3. Users, auth, devices
@@ -613,7 +616,8 @@ Objects:
 Whole-list writes, like queues: save queue as playlist, add to playlist, remove, rename, delete.
 Edit rights come from `readOnly`.
 
-- `POST /api/v1/playlists` `{name, comment?, public?, songIds}` → `201 Playlist` (`version: 1`). `Idempotency-Key`.
+- `POST /api/v1/playlists` `{name, comment?, public?, songIds}` → `201 Playlist` (`version: 1`). `Idempotency-Key`. A
+  playlist holds at most 10 000 songs, more is a `400`.
 - `PUT /api/v1/playlists/{id}` `If-Match: "<version>"`, `{name, comment, public, songIds}` → `200`.
   `409 version_conflict`, `428`, `422 unknown_items`, `403` when not owned.
 - `POST /api/v1/playlists/{id}/songs` `{ "songIds": [...] }` → `200 Playlist`: append, no `If-Match` (append commutes;
@@ -687,6 +691,8 @@ covers send `Accept-Ranges: bytes` (except a `partial` transcode, §6.3).
 - `format=opus`: Ogg Opus at the given bitrate rounded down to the nearest of 64 000, 96 000, 128 000, 160 000 and 192
   000 (default 128 000). The server MAY send the original instead when it already is Opus at ≤ the requested bitrate,
   and then says so with `Segno-Transcode-State: original`.
+- A file that changed on disk since the last scan answers `503 unavailable` with `Retry-After`, also for originals and
+  downloads; Segno scans its folder again meanwhile.
 - **No gain applied**: Opus output gain is 0; the client applies ReplayGain from metadata. The encoder settings (48 kHz,
   stereo at most, VBR) and the versions of the encoder tools are part of the transcode key, so a settings change or a
   tool upgrade yields new keys.
@@ -710,9 +716,9 @@ Headers on every successful stream, download or `HEAD`:
 | `Segno-Duration-Ms` | Exact audio duration of the whole resource. |
 | `Segno-Total-Length` | Exact byte length of the whole resource (when known). |
 | `Segno-Transcode-State` | `original` \| `complete` \| `partial`. |
-| `Segno-Transcode-Key` | Transcodes only (not originals). Hash of (file `contentHash`, format, bitrate, offsetMs, encoder settings version incl. ffmpeg and libopus versions). Same key = same bytes. |
+| `Segno-Transcode-Key` | Transcodes only (not originals). Hash of (file `contentHash`, title, artist and album name, format, bitrate, offsetMs, encoder settings version incl. ffmpeg and libopus versions). Same key = same bytes. |
 | `ETag` | `"<contentHash>"` for originals, `"<transcode key>"` for transcodes. |
-| `Cache-Control` | `private, no-cache` (revalidate with the `ETag`: a song id keeps its id when its file is replaced, §4.4); `no-store` for `offsetMs > 0`. Clients key cached media by `(songId, contentHash)`. |
+| `Cache-Control` | `private, no-cache` (revalidate with the `ETag`: a song id keeps its id when its file is replaced, §4.4); `no-store` for `offsetMs > 0`. Clients key cached originals by `(songId, contentHash)` and cached transcodes by the transcode key. |
 
 ### 6.3 Range on transcodes
 
@@ -737,7 +743,8 @@ Same formats and keys as §6.1, but the response is always **complete and exact*
   `If-Range` resume an interrupted download. `Content-Disposition: attachment`.
 - If not: `202` with `Retry-After` and `{ "state": "preparing", "progress": 0.4 }`; the server prepares it in the
   background. The client retries.
-- `HEAD` gives the exact size before downloading (Music storage estimates; "Keep free space").
+- `HEAD` gives the exact size of an original and of a transcode that is ready (Music storage estimates; "Keep free space").
+  For any other transcode it answers `202` and prepares nothing: only a `GET` starts the work.
 - A completed download is verified by the client against `ETag` (originals: SHA-256 = `contentHash`).
 - A client's playback cache (prefetch) uses this endpoint too; streaming playback uses §6.1.
 
@@ -956,7 +963,7 @@ stays in `items` as missing until it is shown again; it is never removed from qu
 grant, move, release, revoke and expiry. It does **not** increment on renewals or `heartbeat`, which only move
 `positionMs`, `positionAt` and `lease.expiresAt`; a `304` stays valid while only those move.
 
-`updatedAt`/`updatedBy` change only on writes by a device. Expiry is a server action: it bumps `version` without touching
+`updatedBy` changes only on writes by a device, `updatedAt` on those and when Segno appends or prunes station albums. Expiry is a server action: it bumps `version` without touching
 `updatedBy`, so a client can tell "another device changed it" from "the server noticed I vanished" (§12.2).
 
 ### 7.4 Optimistic concurrency
@@ -990,6 +997,10 @@ and each lease's `renewMs`), heartbeats, the paused holder, expiry and release: 
   lease is not theirs (a holder back after its lease ran out: §7.9.4). `If-Match` is optional: with it, a write based on
   an older version gets `409 version_conflict` with `current`. A write may carry `Segno-Command` and
   `Segno-Command-Error` (§7.9.9).
+- Required: `positionMs` for `heartbeat` and `seek`, `state` for `state`, `currentIndex` and `cause` for `track`; without
+  them the write is `400 invalid_request` and a `Segno-Command` on it is not taken.
+- Only `track` moves the current item: `currentIndex` on another kind may be left out, and one that is not the queue's is
+  `400`. To guard such a write, send `songId` alone: it is compared with the current item.
 - `songId` with `currentIndex` MUST equal `items[currentIndex]`, else `409 index_mismatch` with `current` (catches a skip
   on a list another device just replaced), also when `currentIndex` lies past the end of the list. Without
   `songId` such an index is `400`.
@@ -1262,7 +1273,7 @@ device with `canPlay: false`: it never gets `play_here`, so its `target` is igno
 
 | action | body | What Segno does |
 |---|---|---|
-| `play` | `target?` | Play rule: `sent` to the play target (with a fresh lease if it has none), else `play_here`. Empty live queue: `400 empty_queue` |
+| `play` | `target?` | Play rule: `sent` to the play target (with a fresh lease if it has none), else `play_here`. Empty live queue: `400 empty_queue`. A user who has no queue at all yet: `404 not_found`, as for every command except `load`, `new` and `switch` |
 | `pause` | | holder present: `sent`; a present device that plays on after its lease expired (§7.9.4): `sent` to it, and its paused write with the old lease ends the lease; otherwise Segno writes paused at the live position, ends the lease and forgets an expired one (`applied`); nothing plays: `applied` |
 | `next`, `previous` | | holder online: `sent`; else Segno moves the index, position 0 (`applied`). `next` at the end: `400 end_of_queue` (with repeat `all`: to the first item). **Previous rule** (routed and Segno-applied alike): restart the song if more than 3 s have played or it is the first item, else go to the previous item |
 | `seek` | `positionMs` | as `next` |
@@ -1374,7 +1385,8 @@ answer. That covers:
 - the output menu's "this device";
 - a paused last player's own resume.
 
-Any other holder loses the lease in the same call and gets `queue.command {action: "stop", reason: "resumed_elsewhere"}`.
+Any other holder loses the lease in the same call and gets `queue.command {action: "stop", reason: "resumed_elsewhere"}`
+(`transferred` when it came from the output menu).
 
 **Output menu:** `POST /api/v1/live/transfer {toDeviceId, commandId?}`.
 - **Yourself:** `202 {outcome: play_here, lease, queue}`, the same as `play {target: "here"}`. The old holder is dropped
@@ -1429,7 +1441,7 @@ Every action except `pause` means "keep or start playing". A target never pauses
 
 The target confirms each command with the header **`Segno-Command: <commandId>`** on the write that carries it out: the
 `PATCH …/playback` it makes, or a heartbeat if nothing else changes. Segno then sends `command.done {commandId, by}` to
-the sender and logs it. A target that cannot carry it out sends the header on a `PATCH …/playback {kind: heartbeat}`
+the sender and logs it. A target that cannot carry it out sends the header on a `PATCH …/playback {kind: heartbeat, positionMs}`
 together with `Segno-Command-Error: <reason>` (e.g. `song_unavailable`); Segno sends `command.failed {commandId, reason,
 by}`. With no confirmation within `resultTimeoutMs` (6 s), Segno sends `command.failed {reason: "no_answer"}`.
 There is no retry. `items` and `stop` need no confirmation: Segno does not wait for them, and a holder sends no write
@@ -1689,8 +1701,9 @@ appear in `live.updated`.
     drop their rank, and `move` keeps the ranks.
   - `load` and `new` start with shuffle off, except `load {artistId, shuffle: true}`.
 - Repeat is applied by Segno wherever Segno moves the index (Segno-applied `next`, the end of the queue). It is applied
-  **before** the end-of-queue setting (§7.9.12): with `all` the queue wraps to the first item, with `one` the song
-  restarts, and only `off` reaches the end-of-queue rule. The holder's player follows the same mode locally, because a
+  **before** the end-of-queue setting (§7.9.12): with `all` the queue wraps to the first item, and a queue
+  that finishes reaches the end-of-queue rule only with `off`. `one` is the holder's: its player restarts the song at the end,
+  while a `next` by hand goes to the next item as with `off`. The holder's player follows the same mode locally, because a
   gapless player must queue the next item itself. Segno does not check `repeat` on the holder's track writes: any
   in-range `currentIndex` on `kind: "track"` is accepted.
 
@@ -1971,6 +1984,7 @@ plays. The client reports `playedMs` (audible time); Segno checks it against the
 }
 ```
 
+- `clientNow` is required: without it the whole upload is `400`.
 - `clientPlayedAt` = the moment the track ended, by the device clock.
 - `(deviceId, playId)` unique: a repeat is a no-op counted as `duplicate`, so an offline outbox can be re-sent after a
   lost response.
@@ -2154,11 +2168,11 @@ Segno Connect events (§7.9): `live.updated` (user's devices, the `GET /live` ob
 | `queue.created` | user's devices | QueueSummary |
 | `queue.updated` | user's devices | QueueSummary + `{itemsChanged}`; fetch the queue when `itemsChanged` |
 | `queue.deleted` | user's devices | `{queueId}` |
-| `library.changed` | user's devices | `{cursor, types, generation}`: call `changes` from the stored cursor. At most one per 2 s; the latest cursor wins. |
+| `library.changed` | all devices of all users | `{cursor, types, generation}`: call `changes` from the stored cursor. At most one per 2 s; the latest cursor wins. |
 | `resume.updated` | user's devices | the full point without `target`: `{kind, targetId, songId, index, positionMs, songDurationMs, updatedAt, updatedBy}`; `updatedBy` carries `kind` |
 | `resume.deleted` | user's devices | `{kind, targetId}` |
 | `media.ready` | the requesting device only | `{kind: waveform \| download, ids: [...]}` for items that device asked for that were not ready (a waveform in `pending`, a download `202`) |
-| `server.shutdown` | all | `{reason: restart \| upgrade \| stop, expectedBackMs?}` |
+| `server.shutdown` | all | `{reason: stop}`, also before a restart or an upgrade |
 
 A device receives events about its own writes too and ignores them by `updatedBy.deviceId` + `version`. **QueueSummary**
 = all Queue fields except `items` (and without `runs`: events never carry them; read them with `fields=runs`).
@@ -2267,7 +2281,8 @@ Contract (observable by clients):
   of the user's tokens. Never in a URL.
 - **Passwords**: minimum length 8; no password in any response.
 - **Login abuse**: identical errors for unknown user and wrong password; failed sign-ins are rate-limited per address.
-- **Isolation**: queues, leases, resume points, plays, ratings and events are scoped to the token's user.
+- **Isolation**: queues, leases, resume points, plays, ratings and events are scoped to the token's user. Only
+  `library.changed` goes to everyone; it says which kinds of things changed, never which.
   Admin paths require `isAdmin`.
 - **Unauthenticated surface**: only `GET /health` (status and time, no id, no version, no name), `POST /auth/login`, the
   web page's login form, and, while no user exists, its first-run form. The web pages and the web player use `HttpOnly`
