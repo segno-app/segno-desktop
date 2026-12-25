@@ -269,6 +269,12 @@ This table is the order of the question, not of the page; section 8 has the orde
 | Now Playing | as wide as its name, at least 74; in a window below 780 74, only the glyph | as wide as its name (at most 100 for the text), at least 68; in a window below 1200 only the glyph and its dot | the pill, as in the capsule |
 
 - **Lost device:** the player bar says "Pixel 9 is offline · stopped at 1:41" in place of the artist (REQ-CON-09).
+- **When the versions of the app and the server don't fit** (REQ-SES-09), the app says so, in one place at a time, with the words of section 8:
+  - While the library is there, it is one line at the top of the page, below the title bar. Everything stays usable, and the page moves down by the line's height instead of being covered. Linux has an `AdwBanner` without a button, Windows an `InfoBar` of severity Warning, the Mac a strip below the toolbar with `exclamationmark.triangle`, under which the page scrolls as under the toolbar. Now Playing may cover it.
+  - When the app cannot connect because of it, the message takes the place of the reason on the page Can't Connect to Server. The title, the address and the buttons stay. A server that only does not answer is still "not answering".
+  - When the sign-in fails because of it, the message stands where that page's other messages stand, and no field is marked as wrong. When the sign-in works all the same, the line at the top of the page says it.
+  - It cannot be closed. It goes by itself as soon as the versions fit. A screen reader says it once, when it appears.
+  - While the connection is lost, the line on Linux and Windows says that instead, and the message comes back after it. On the Mac the player bar says it, so the strip stays.
 - **A failed command** is one sentence in the system's own short message. It says what did not happen, without codes.
 - **Now Playing** closes with a click on the cover, with Esc, with Back, which leaves the page behind it as it is, and with the arrow or button of its title bar. Esc first closes an open menu or clears a selection. No hint lies on the cover; its tooltip says it (section 8).
 - **The queue over the page,** as in a narrow window or on a phone, is closed first by Back and by Esc; only the next press leaves the page. Esc first closes an open menu or clears a selection. Beside the page the queue stays open, and Back is only for the page.
@@ -293,6 +299,9 @@ Plain, short English. The same thing has the same name everywhere. Capitals foll
 |---|---|
 | Sign-in page: title, line below, fields, button | Welcome to Segno · "Sign in to your Segno server." · Server Address, User Name, Password · Sign In |
 | Its messages | "This is not a server address. Example: https://music.example:7440" · "There is no Segno server at this address." · "No Segno server answers at this address." · "The user name or password is wrong." · "Too many attempts. Try again in a few minutes." After Segno has signed the device out: "This computer was signed out at Segno. Sign in again.", with "This PC" on Windows and "This Mac" on the Mac. Only what the system itself asks for or refuses, such as its password store or the local network, has words of its own |
+| Segno cannot be reached at the start (REQ-SES-08) | Title: Can't Connect to Server. Below it the server's address without "https://", and on the next line "Segno is not answering. The app keeps trying by itself." or "Segno answers with an error. The app keeps trying by itself." Button: Try Again |
+| The connection is lost later (REQ-SES-07) | "The connection to Segno was lost. The app keeps trying." as the line at the top of the page on Linux and Windows, and as a tooltip · "Reconnecting…" where there is room for one word, as in the Mac's player bar |
+| The versions of the app and the server don't fit | App too old: "This app is too old for your Segno server. Update this app." · Server too old: "Your Segno server is too old for this app. Update Segno on your server." The same words in every place |
 | Play button | Play · Pause · Resume (the paused live queue) · Resume Song 4 (an unfinished album) |
 | Its menu | Play from Start |
 | Beside it, on the pages of albums, artists and playlists | Shuffle |
@@ -354,6 +363,7 @@ of the system asks for it.
 | Difference | Reason |
 |---|---|
 | Title case in headings, buttons, menus and tooltips; sentence case in explanations | [GNOME HIG, writing style](https://developer.gnome.org/hig/guidelines/writing-style.html) |
+| The line that says the connection was lost has the button Try Again | A banner has a place for one button, and the menu has no such entry |
 | "This Computer" in Play On and in tooltips | The plain word; "PC" and "Mac" belong to the other two |
 | The large cover of a page and of Now Playing has corners of 12 | As cards in libadwaita |
 | Own icons for the quiet speaker, laptop, car and web, on a 16 px grid | Adwaita has none that fits; [GNOME HIG, icons](https://developer.gnome.org/hig/guidelines/ui-icons.html) |

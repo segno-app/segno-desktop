@@ -22,7 +22,7 @@ tries it by hand or by ear.
 | REQ-P-01 | A | **Native to its desktop.** Each app uses its platform's widgets, patterns and motion: GTK 4 and libadwaita on Linux, WinUI 3 on Windows, SwiftUI and AppKit on the Mac. A widget of its own needs a one-line reason why the stock one does not fit. | V |
 | REQ-P-02 | C | **Segno owns the state.** The live queue, who plays it, DJ queues, resume points, plays and ratings are shown from Segno and changed only through Segno. The app has no queue of its own. | T |
 | REQ-P-03 | C | **Segno owns derived data.** Colours, loudness values, cover sizes, sort letters, genres and DJ picks come from Segno. With no value the app shows a plain default and never works one out. | T |
-| REQ-P-04 | C | **No fallbacks.** The app needs the Segno version its contract names, says so when the server is older, and has no code for older servers. | T |
+| REQ-P-04 | C | **No fallbacks.** The app needs the Segno version its contract names, says so when the two do not fit (REQ-SES-09), and has no code for older servers. | T |
 | REQ-P-05 | A | **A single click never starts music, except on a ▶ or a Play control.** On a touch screen in a browser, a tap on a song plays it. | V |
 
 ## 2. Sign-in and connection
