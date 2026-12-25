@@ -15,7 +15,7 @@ use segno_client::{
     machine::{
         Effect, Event, Frame, Machine, Steady,
         holder::{CallId, ReadFailure, Sound, Write, WriteFailure},
-        lane::{Failure, Load, Press, PressId},
+        lane::{Failure, Load, Outcome, Press, PressId},
         link::Why,
         plays::Verdict,
     },
@@ -400,6 +400,9 @@ impl World {
 
     fn tell(&mut self, device: usize, event: Event) {
         let effects = self.computers[device].machine.handle(Steady(self.now + 1_000_000), event);
+        let failed = |effect: &Effect| matches!(effect, Effect::Pressed { outcome: Outcome::Failed, .. });
+        let told = effects.iter().any(|effect| matches!(effect, Effect::Notify(_)));
+        assert!(told || !effects.iter().any(failed), "a press failed without a word");
         for effect in effects {
             self.carry_out(device, effect);
         }

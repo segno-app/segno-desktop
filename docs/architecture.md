@@ -387,12 +387,16 @@ Segno's answer decides what `Done` waits for, not the kind of press:
 | `play_here` | The same, and the start still goes on here. One that ends before is `Failed` when a notice said why, else `GivenUp` |
 | `sent` | `command.done`. The view of the change comes before it (§7.9.9), so only a new connection still waits for its first one |
 
-- What this computer carries out itself while it plays or starts is `Done` at once: Pause, Next, Previous, a seek and a
-  jump. One that waits for the start or for the queue has no result of its own yet.
+- What this computer carries out itself while it plays is `Done` at once: Pause, Next, Previous, a seek and a jump.
+  Writing it to Segno is not part of the press. Before the first sound no view shows it. One that comes before the queue
+  is read is `Done` when the start takes it up. A jump that waits for the queue to be read again is `Done` when the
+  player goes to that song. When the start or the music ends first, they are `GivenUp`.
+- A Pause while the music is still moving here from another device goes to Segno, and the answer decides.
+- A start here that a newer one replaces before the view shows it is `GivenUp`.
 - A view that has not come 10 s after that is not waited for any longer: Segno did carry the press out.
-- The id goes with the press from one place to the next: `Held` and `Adding`, the lane's `Entry`, `Answered`. An edit made
-  again for a new list keeps it, and so does the Play that follows a jump in a paused queue. Presses that the core adds
-  itself have none.
+- The id goes with the press from one place to the next: `Held` and `Adding`, the lane's `Entry`, the holder's `Deed`,
+  `Answered`. An edit made again for a new list keeps it, and so does the Play that follows a jump in a paused queue.
+  Presses that the core adds itself have none.
 - Outcomes are the last effects of a step, after its `ShowLive` and its notices.
 - The driver keeps the ids that are open. When the machine fails they all get `GivenUp`. After each step it also looks for
   an id that the machine no longer knows. That would be a mistake: it is logged, and gets `GivenUp` too. The random runs

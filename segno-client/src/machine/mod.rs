@@ -232,8 +232,8 @@ struct Answered {
     of: PressId,
     at: Steady,
     awaits: Awaits,
-    /// It started the music here, and is over when that ends.
-    starts_here: bool,
+    /// The start here that it brought, see `Holder::start`. It is over when that ends or a newer one takes its place.
+    start: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -375,7 +375,10 @@ impl Machine {
     pub fn presses(&self) -> impl Iterator<Item = PressId> {
         let held = self.held.iter().filter_map(|held| held.of);
         let unseen = self.unseen.iter().map(|answered| answered.of);
-        held.chain(self.adding.presses()).chain(self.lane.presses()).chain(unseen)
+        held.chain(self.adding.presses())
+            .chain(self.lane.presses())
+            .chain(self.holder.presses())
+            .chain(unseen)
     }
 
     fn end(&mut self, of: impl IntoIterator<Item = PressId>, outcome: Outcome) {
@@ -607,11 +610,13 @@ impl Machine {
             self.end(added, Outcome::GivenUp);
         }
         let mut done = false;
-        self.hold(effects, |holder, out| done = holder.press(now, &press, out));
+        self.hold(effects, |holder, out| done = holder.press(now, id, &press, out));
         let pauses_already =
             press == Press::Pause && !self.lane.is_waiting() && self.holder.pauses_already(now);
-        if done || pauses_already {
-            // The holder does not say yet when one that waits for a start or for the queue is carried out.
+        if done {
+            return;
+        }
+        if pauses_already {
             return self.end([id], Outcome::Done);
         }
         match self.held(now, Some(id), press) {
@@ -826,12 +831,12 @@ impl Machine {
     fn hold(&mut self, effects: &mut Vec<Effect>, act: impl FnOnce(&mut Holder, &mut Vec<holder::Effect>)) {
         let mut out = Vec::new();
         act(&mut self.holder, &mut out);
-        if !self.holder.plays() {
-            let told = out.iter().any(|effect| matches!(effect, holder::Effect::Notify(_)));
-            let ended = self.unseen.extract_if(.., |answered| answered.starts_here);
-            let ended: Vec<_> = ended.map(|answered| answered.of).collect();
-            self.end(ended, if told { Outcome::Failed } else { Outcome::GivenUp });
-        }
+        let start = self.holder.start();
+        let is_over = |answered: &mut Answered| answered.start.is_some() && answered.start != start;
+        let ended: Vec<_> = self.unseen.extract_if(.., is_over).map(|answered| answered.of).collect();
+        // A newer start says nothing about the one before it.
+        let told = start.is_none() && out.iter().any(|effect| matches!(effect, holder::Effect::Notify(_)));
+        self.end(ended, if told { Outcome::Failed } else { Outcome::GivenUp });
         for effect in out {
             effects.push(match effect {
                 holder::Effect::Read { call, queue_id } => Effect::ReadQueue { call, queue_id },
@@ -840,9 +845,13 @@ impl Machine {
                 holder::Effect::Play(verdict) => Effect::Play(verdict),
                 holder::Effect::Notify(notice) => Effect::Notify(notice),
                 holder::Effect::ShowPlace => Effect::ShowLive,
-                holder::Effect::Press(press) => {
+                holder::Effect::Press(press, of) => {
                     // Not by way of `press`: it is meant for Segno, whatever goes on here.
-                    self.held.push_back(self.held(Steady(0), None, press));
+                    self.held.push_back(self.held(Steady(0), of, press));
+                    continue;
+                }
+                holder::Effect::Over { of, outcome } => {
+                    self.end([of], outcome);
                     continue;
                 }
             });
@@ -856,7 +865,7 @@ impl Machine {
                 lane::Effect::Notify(notice) => effects.push(Effect::Notify(notice)),
                 lane::Effect::Over { of, outcome } => self.end([of], outcome),
                 lane::Effect::Answered { of, awaits } => {
-                    self.unseen.push(Answered { of, at: now, awaits, starts_here: false });
+                    self.unseen.push(Answered { of, at: now, awaits, start: None });
                 }
                 lane::Effect::Granted { lease, queue, wanted, pressed, of } => {
                     let grant = Grant::new(&lease, &queue.id);
@@ -864,11 +873,9 @@ impl Machine {
                     let is_late = |grant: &Grant| {
                         !wanted || self.holder.is_older(grant) || self.holder.is_over(grant, pressed)
                     };
-                    if grant.as_ref().is_none_or(is_late) {
+                    let is_late = grant.as_ref().is_none_or(is_late);
+                    if is_late {
                         self.end(of, Outcome::GivenUp);
-                    } else if let Some(of) = of {
-                        let awaits = Awaits::Queue { id: queue.id.clone(), version: queue.version };
-                        self.unseen.push(Answered { of, at: now, awaits, starts_here: true });
                     }
                     let Some(grant) = grant else { continue };
                     if wanted && self.holder.is_older(&grant) {
@@ -884,6 +891,10 @@ impl Machine {
                             holder.unwanted(now, grant, place(&queue), out)
                         }
                     });
+                    if let Some(of) = of.filter(|_| !is_late) {
+                        let awaits = Awaits::Queue { id: queue.id.clone(), version: queue.version };
+                        self.unseen.push(Answered { of, at: now, awaits, start: self.holder.start() });
+                    }
                 }
             }
         }
@@ -2507,6 +2518,49 @@ mod tests {
         let effects = machine.handle(Steady(30), gone);
         let told = effects.iter().any(|effect| matches!(effect, Effect::Notify(_)));
         assert_eq!(outcomes(&effects), [(7, if told { Failed } else { GivenUp })], "{effects:?}");
+    }
+
+    #[test]
+    fn a_start_here_that_a_newer_one_replaces_is_given_up() {
+        let mut machine = with_queue(false);
+        let first = called(&mut machine, 10, 7, Press::Play);
+        machine.handle(Steady(20), Event::Answer { id: first, answer: answer_here("ls_1") });
+        let load = Press::Load { what: lane::Load::Album("al".into()), index: 0, position_ms: 0 };
+        let second = called(&mut machine, 30, 8, load);
+        let effects = machine.handle(Steady(40), Event::Answer { id: second, answer: answer_here("ls_2") });
+        assert_eq!((outcomes(&effects), open(&machine)), (vec![(7, GivenUp)], vec![8]));
+        assert_eq!(outcomes(&shown_as_player(&mut machine, 50, 10, 5)), [(8, Done)]);
+    }
+
+    #[test]
+    fn a_press_that_waits_for_a_start_here_keeps_its_id() {
+        let mut machine = with_queue(false);
+        let id = called(&mut machine, 10, 7, Press::Play);
+        machine.handle(Steady(20), Event::Answer { id, answer: answer_here("ls_1") });
+        assert_eq!(outcomes(&machine.handle(Steady(30), Event::Press(PressId(8), Press::Next))), []);
+        let mut waiting = open(&machine);
+        waiting.sort_unstable();
+        assert_eq!(waiting, [7, 8]);
+        let mut ended = outcomes(&machine.handle(Steady(40), Event::Unauthorized));
+        ended.sort_unstable_by_key(|(id, _)| *id);
+        assert_eq!(ended, [(7, GivenUp), (8, GivenUp)]);
+    }
+
+    /// The other device plays until the music sounds here, so this Pause is one for Segno.
+    #[test]
+    fn a_pause_while_the_music_moves_here_waits_for_the_answer() {
+        for (answer, outcome) in [(Ok(()), Done), (Err("no_answer".to_owned()), Failed)] {
+            let mut machine = elsewhere();
+            let takeover = serde_json::json!({ "commandId": "c_9", "queueId": "q_1", "action": "takeover", "args": {},
+                "lease": { "leaseId": "ls_2", "deviceId": "me", "renewMs": 30_000 },
+                "playback": { "currentIndex": 0, "positionMs": 0 } });
+            let command = Box::new(serde_json::from_value(takeover).unwrap());
+            machine.handle(Steady(10), Event::Frame { id: 4, frame: Frame::Command { command, sent: None } });
+            let call = called(&mut machine, 20, 7, Press::Pause);
+            assert_eq!(open(&machine), [7]);
+            assert_eq!(outcomes(&machine.handle(Steady(30), sent_on(&call))), []);
+            assert_eq!(outcomes(&machine.handle(Steady(40), result(&call, answer))), [(7, outcome)]);
+        }
     }
 
     #[test]

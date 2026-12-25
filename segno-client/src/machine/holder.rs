@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use super::{
     Steady,
-    lane::{Notice, Press},
+    lane::{Notice, Outcome, Press, PressId},
     list::{Gain, List, is_playing},
     live::Anchor,
     plays::{Current, Plays, Verdict},
@@ -189,8 +189,13 @@ pub enum Effect {
     },
     Sound(Sound),
     Notify(Notice),
-    /// Sends a press to Segno that belongs to one the user made.
-    Press(Press),
+    /// Sends a press to Segno that belongs to one the user made. With its id when it is that one itself.
+    Press(Press, Option<PressId>),
+    /// What became of a press that this computer carries out itself.
+    Over {
+        of: PressId,
+        outcome: Outcome,
+    },
     ShowPlace,
     Play(Verdict),
 }
@@ -248,11 +253,12 @@ struct Routed {
     takeover: bool,
 }
 
-/// Something to do here: a press, or a routed command with its id.
+/// Something to do here: a press, or a routed command, each with its id.
 #[derive(Debug, Clone, PartialEq)]
 struct Deed {
     what: Do,
     command: Option<String>,
+    of: Option<PressId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -437,6 +443,8 @@ pub struct Holder {
     overtook: Option<Steady>,
     elsewhere: Elsewhere,
     plays: Plays,
+    /// Counts the starts.
+    starts: u64,
 }
 
 type Effects = Vec<Effect>;
@@ -455,6 +463,7 @@ impl Holder {
             overtook: None,
             elsewhere: Elsewhere::Never,
             plays: Plays::default(),
+            starts: 0,
         }
     }
 
@@ -542,6 +551,26 @@ impl Holder {
     /// This computer is the player, or is about to be.
     pub fn plays(&self) -> bool {
         matches!(self.state, State::Starting(_) | State::Playing(_))
+    }
+
+    /// The start that goes on here, or the one the music comes from. A newer one has another number.
+    pub fn start(&self) -> Option<u64> {
+        self.plays().then_some(self.starts)
+    }
+
+    /// The presses that wait here: for the queue to be read, or read again.
+    pub fn presses(&self) -> impl Iterator<Item = PressId> {
+        let (kept, jump) = match &self.state {
+            State::Starting(starting) => (starting.kept.as_slice(), None),
+            State::Playing(playing) => (playing.kept.as_slice(), playing.jump.as_ref()),
+            State::Following | State::Leaving(_) => (&[][..], None),
+        };
+        kept.iter().chain(jump).filter_map(|deed| deed.of)
+    }
+
+    /// The start or the playing that they wait for ends.
+    fn give_up_presses(&self, out: &mut Effects) {
+        out.extend(self.presses().map(|of| Effect::Over { of, outcome: Outcome::GivenUp }));
     }
 
     /// What to show in place of Segno's echo of it, next to this queue.
@@ -720,11 +749,8 @@ impl Holder {
         };
         if grant.granted_at > held.granted_at && grant.lease_id != held.lease_id {
             // Segno took the older press for the newer one, and with it the lease held here.
-            out.push(Effect::Press(Press::Switch {
-                queue_id: held.queue_id.clone(),
-                index: None,
-                here: false,
-            }));
+            let press = Press::Switch { queue_id: held.queue_id.clone(), index: None, here: false };
+            out.push(Effect::Press(press, None));
         }
     }
 
@@ -740,6 +766,8 @@ impl Holder {
         if matches!(&self.state, State::Playing(playing) if playing.grant.lease_id != grant.lease_id) {
             self.ended_by_segno(now);
         }
+        self.give_up_presses(out);
+        self.starts += 1;
         let mut confirm = self.state.open_commands();
         confirm.retain(|(id, _)| routed.as_ref().is_none_or(|routed| routed.command != *id));
         if self.plays() {
@@ -829,7 +857,7 @@ impl Holder {
         };
         if let Some(what) = what {
             if held.is_some() || matches!(self.state, State::Leaving(_)) {
-                self.act(now, Deed { what, command: Some(id) }, out);
+                self.act(now, Deed { what, command: Some(id), of: None }, out);
             }
             return;
         }
@@ -893,7 +921,7 @@ impl Holder {
             let unwanted = if let State::Leaving(leaving) = &mut self.state {
                 // Another device took over before the pause was there. It has to be silent too.
                 let pressed = leaving.pressed.filter(|at| now.since(*at) < PRESS_MS);
-                out.extend(pressed.map(|_| Effect::Press(Press::Pause)));
+                out.extend(pressed.map(|_| Effect::Press(Press::Pause, None)));
                 leaving.unwanted.take()
             } else {
                 None
@@ -919,6 +947,7 @@ impl Holder {
         if self.plays() {
             out.push(Effect::Sound(Sound::Stop));
         }
+        self.give_up_presses(out);
         self.state = State::Following;
         out.push(Effect::ShowPlace);
     }
@@ -948,6 +977,7 @@ impl Holder {
     /// Paused before there was any sound. The start had come, so its sender hears nothing of a fault, and neither do those
     /// whose starts it took the place of.
     fn pause_start(&mut self, now: Steady, command: Option<String>, out: &mut Effects) {
+        self.give_up_presses(out);
         let mut commands = self.state.open_commands();
         commands.extend(command.map(|id| (id, None)));
         let State::Starting(starting) = std::mem::take(&mut self.state) else { return };
@@ -960,8 +990,8 @@ impl Holder {
 
     // ---- What the user and other devices do
 
-    /// A press that this computer carries out itself. `false` when it is one for Segno.
-    pub fn press(&mut self, now: Steady, press: &Press, out: &mut Effects) -> bool {
+    /// A press that this computer carries out itself, and then says what became of it. `false` when it is one for Segno.
+    pub fn press(&mut self, now: Steady, of: PressId, press: &Press, out: &mut Effects) -> bool {
         if !self.plays() {
             return false;
         }
@@ -982,7 +1012,7 @@ impl Holder {
             State::Playing(playing) => playing.why = Why::Pressed,
             State::Leaving(_) | State::Following => {}
         }
-        self.act(now, Deed { what, command: None }, out);
+        self.act(now, Deed { what, command: None, of: Some(of) }, out);
         true
     }
 
@@ -1037,17 +1067,18 @@ impl Holder {
             State::Starting(starting) => match (&deed.what, &deed.command) {
                 (Do::Pause, command) if !starting.routed.as_ref().is_some_and(|routed| routed.takeover) => {
                     let command = command.clone();
+                    out.extend(over(deed.of, Outcome::Done));
                     self.pause_start(now, command, out);
                 }
                 // Any write with the lease of a takeover but its refusal would complete it (architecture 4.2, rule 8).
                 (_, Some(_)) => starting.kept.push(deed),
                 (Do::Pause, None) => {
                     // It cancels the takeover, and its sender hears nothing of a fault (§7.9.7).
-                    out.push(Effect::Press(Press::Pause));
+                    out.push(Effect::Press(Press::Pause, deed.of));
                     self.end(out);
                 }
                 (_, None) if starting.step.is_err() => starting.kept.push(deed),
-                (_, None) => self.change_start(now, &deed.what, out),
+                (_, None) => self.change_start(now, &deed, out),
             },
             State::Playing(playing) if playing.told.is_none() && deed.command.is_some() => {
                 playing.kept.push(deed)
@@ -1057,25 +1088,28 @@ impl Holder {
     }
 
     /// The start goes on with another place.
-    fn change_start(&mut self, now: Steady, what: &Do, out: &mut Effects) {
+    fn change_start(&mut self, now: Steady, deed: &Deed, out: &mut Effects) {
         let State::Starting(starting) = &mut self.state else { return };
         let Ok(loaded) = &starting.step else { return };
         let place = Place { index: loaded.index, song_id: String::new(), ms: loaded.ms };
-        if let Some((index, ms, cause)) = target(&loaded.list, &place, what) {
+        if let Some((index, ms, cause)) = target(&loaded.list, &place, &deed.what) {
             // The song still starts for the reason it had.
-            let cause = if matches!(what, Do::Seek(_)) { loaded.cause } else { cause };
+            let cause = if matches!(deed.what, Do::Seek(_)) { loaded.cause } else { cause };
             let (list, read) = (loaded.list.clone(), (loaded.version, loaded.played_at));
             self.load(now, list, read, (index, ms, cause), out);
+            out.extend(over(deed.of, Outcome::Done));
         } else {
-            out.extend(refusal(what).map(Effect::Notify));
+            leads_nowhere(&deed.what, deed.of, out);
         }
     }
 
     fn do_here(&mut self, now: Steady, deed: Deed, out: &mut Effects) {
         if let State::Playing(playing) = &mut self.state {
             // The later press counts.
-            let earlier = playing.jump.take().and_then(|jump| jump.command);
-            playing.confirm.extend(earlier.map(|id| (id, Some("superseded"))));
+            if let Some(Deed { command, of, .. }) = playing.jump.take() {
+                playing.confirm.extend(command.map(|id| (id, Some("superseded"))));
+                out.extend(over(of, Outcome::GivenUp));
+            }
             if matches!(deed.what, Do::Jump { .. }) && !playing.can_jump(now, &deed) {
                 playing.jump = Some(deed);
                 return self.read_again(now, out);
@@ -1088,11 +1122,12 @@ impl Holder {
     fn jump_at_last(&mut self, now: Steady, is_last: bool, out: &mut Effects) {
         let State::Playing(playing) = &mut self.state else { return };
         let Some(jump) = playing.jump.take() else { return };
-        let jump_refused = refusal(&jump.what).filter(|_| jump.command.is_none());
         if is_last && !playing.can_jump(now, &jump) {
             // Nobody knows which song it means (architecture 4.2, rule 8). With `cannot_play` Segno would pause what plays (§7.9.9).
-            playing.confirm.extend(jump.command.map(|id| (id, Some("song_unavailable"))));
-            out.extend(jump_refused.map(Effect::Notify));
+            match jump.command {
+                Some(command) => playing.confirm.push_back((command, Some("song_unavailable"))),
+                None => leads_nowhere(&jump.what, jump.of, out),
+            }
         } else if is_last || !playing.read_again || playing.can_jump(now, &jump) {
             self.do_now(now, jump, out);
         } else {
@@ -1100,11 +1135,12 @@ impl Holder {
         }
     }
 
-    fn do_now(&mut self, now: Steady, Deed { what, command }: Deed, out: &mut Effects) {
+    fn do_now(&mut self, now: Steady, Deed { what, command, of }: Deed, out: &mut Effects) {
         let start = self.new_start();
         let State::Playing(playing) = &mut self.state else { return };
         let here = playing.here(now);
         if what == Do::Pause {
+            out.extend(over(of, Outcome::Done));
             let is_own = command.is_none();
             self.pause(now, command, Sound::FadeOut, out);
             if is_own {
@@ -1113,7 +1149,9 @@ impl Holder {
             return;
         }
         playing.pressed |= command.is_none();
-        match (target(&playing.list, &here, &what), &what) {
+        let there = target(&playing.list, &here, &what);
+        out.extend(there.and_then(|_| over(of, Outcome::Done)));
+        match (there, &what) {
             (Some((_, ms, _)), Do::Seek(_)) => {
                 playing.set_place(now, ms);
                 (playing.moved, playing.loading) = (now, true);
@@ -1126,7 +1164,7 @@ impl Holder {
             }
             (None, _) => match command {
                 Some(command) => playing.confirm.push_back((command, Some("song_unavailable"))),
-                None => out.extend(refusal(&what).map(Effect::Notify)),
+                None => leads_nowhere(&what, of, out),
             },
         }
         self.go_on(now, out);
@@ -1163,6 +1201,7 @@ impl Holder {
 
     /// `silence`: `Stop`, or `FadeOut` when somebody pressed Pause. Segno gets the place of now either way.
     fn pause(&mut self, now: Steady, command: Option<String>, silence: Sound, out: &mut Effects) {
+        self.give_up_presses(out);
         let mut commands = self.state.open_commands();
         commands.extend(command.map(|id| (id, None)));
         let State::Playing(playing) = std::mem::take(&mut self.state) else { return };
@@ -1190,6 +1229,7 @@ impl Holder {
     /// confirm a takeover by itself (§7.9.9). When it gets through all the same, the start had arrived and the lease is
     /// ours to end.
     fn not_confirmed(&mut self, now: Steady, why: &'static str, out: &mut Effects) {
+        self.give_up_presses(out);
         let State::Playing(playing) = std::mem::take(&mut self.state) else { return };
         out.push(Effect::Sound(Sound::Stop));
         let here = playing.here(now);
@@ -1510,6 +1550,7 @@ impl Holder {
 
     /// The queue is at its end.
     fn finish(&mut self, now: Steady, out: &mut Effects) {
+        self.give_up_presses(out);
         let State::Playing(playing) = std::mem::take(&mut self.state) else { return };
         out.push(Effect::Sound(Sound::Stop));
         let ms = playing.list.duration_ms(playing.index).max(playing.place.position_ms);
@@ -1580,20 +1621,20 @@ impl Holder {
                 list.following(*index).filter(|_| over).map_or((*index, ms), |next| (next, 0))
             }
         };
-        let kept = std::mem::take(&mut starting.kept);
-        let (own, routed): (Vec<_>, Vec<_>) = kept.into_iter().partition(|deed| deed.command.is_none());
-        starting.kept = routed;
         let Some(there) = list.from(index) else {
             return self.give_up(now, "song_unavailable", Some(Notice::NothingToPlay), out);
         };
+        let own: Vec<_> = starting.kept.extract_if(.., |deed| deed.command.is_none()).collect();
         // At the end of a song there is nothing left to start with.
         let duration = list.duration_ms(there);
         let ms = if there != index || (duration > 0 && ms >= duration) { 0 } else { ms };
         let cause = if there == index { Cause::Resume } else { Cause::Auto };
         let mut place = (there, ms, cause);
-        for Deed { what, .. } in own {
+        for Deed { what, of, .. } in own {
             let here = Place { index: place.0, song_id: String::new(), ms: place.1 };
-            place = target(&list, &here, &what).unwrap_or(place);
+            let there = target(&list, &here, &what);
+            out.extend(over(of, if there.is_some() { Outcome::Done } else { Outcome::GivenUp }));
+            place = there.unwrap_or(place);
         }
         let read = (queue.version, queue.played_at);
         self.load(now, list, read, place, out);
@@ -1655,7 +1696,7 @@ impl Holder {
                     Err(WriteFailure::NoAnswer) => playing.lost(now, sent),
                     Err(WriteFailure::Lost) => {
                         if self.overtook.take().is_some_and(|at| now.since(at) < 2 * WRITE_MS) {
-                            out.push(Effect::Press(Press::Play));
+                            out.push(Effect::Press(Press::Play, None));
                         }
                         return self.end(out);
                     }
@@ -1698,7 +1739,7 @@ impl Holder {
                 if leaving.bodies.is_empty() {
                     // Another device has taken over, and the last press was still meant to make it silent.
                     let pressed = leaving.pressed.filter(|at| refused && now.since(*at) < PRESS_MS);
-                    out.extend(pressed.map(|_| Effect::Press(Press::Pause)));
+                    out.extend(pressed.map(|_| Effect::Press(Press::Pause, None)));
                     let unwanted = leaving.unwanted.take();
                     self.state = State::Following;
                     out.push(Effect::ShowPlace);
@@ -1864,6 +1905,7 @@ impl Holder {
     }
 
     fn pause_without_place(&mut self, now: Steady, out: &mut Effects) {
+        self.give_up_presses(out);
         let State::Playing(playing) = std::mem::take(&mut self.state) else { return };
         out.push(Effect::Sound(Sound::Stop));
         self.leave(now, playing.grant, [Body::Paused(None)], None, None, out);
@@ -2327,12 +2369,20 @@ fn target(list: &List, here: &Place, what: &Do) -> Option<(usize, u64, Cause)> {
     }
 }
 
-fn refusal(what: &Do) -> Option<Notice> {
-    match what {
-        Do::Next => Some(Notice::Refused(Code::EndOfQueue)),
-        Do::Jump { .. } => Some(Notice::QueueChanged),
-        _ => None,
-    }
+/// A press that cannot be carried out here.
+fn leads_nowhere(what: &Do, of: Option<PressId>, out: &mut Effects) {
+    let notice = match what {
+        Do::Next => Notice::Refused(Code::EndOfQueue),
+        Do::Jump { .. } => Notice::QueueChanged,
+        Do::Pause | Do::Previous | Do::Seek(_) => return out.extend(over(of, Outcome::GivenUp)),
+    };
+    out.push(Effect::Notify(notice));
+    out.extend(over(of, Outcome::Failed));
+}
+
+/// Nobody waits for a routed command here.
+fn over(of: Option<PressId>, outcome: Outcome) -> Option<Effect> {
+    of.map(|of| Effect::Over { of, outcome })
 }
 
 #[cfg(test)]
@@ -2424,7 +2474,24 @@ mod tests {
         }
 
         fn press(&mut self, press: Press) {
-            assert!(self.holder.press(self.now, &press, &mut self.out));
+            self.press_as(1, press);
+        }
+
+        fn press_as(&mut self, id: u64, press: Press) {
+            assert!(self.holder.press(self.now, PressId(id), &press, &mut self.out));
+        }
+
+        /// What became of presses since the last look.
+        fn outcomes(&self) -> Vec<(u64, Outcome)> {
+            let outcome = |effect: &Effect| match effect {
+                Effect::Over { of, outcome } => Some((of.0, *outcome)),
+                _ => None,
+            };
+            self.out.iter().filter_map(outcome).collect()
+        }
+
+        fn waiting(&self) -> Vec<u64> {
+            self.holder.presses().map(|id| id.0).collect()
         }
 
         fn command(&mut self, command: QueueCommand) {
@@ -3134,7 +3201,7 @@ mod tests {
         assert!(run.is_silenced());
         let write = run.write();
         assert_eq!((write.body, write.command), (Body::Paused(None), Some(("c_9".into(), None))));
-        assert!(!run.out.contains(&Effect::Press(Press::Pause)));
+        assert!(!run.out.contains(&Effect::Press(Press::Pause, None)));
     }
 
     /// The other device sent Play and then Pause while the song still loads. It is not started first.
@@ -3755,6 +3822,153 @@ mod tests {
         }
     }
 
+    // ---- What becomes of a press (REQ-CON-14)
+
+    use Outcome::{Done, Failed, GivenUp};
+
+    #[test]
+    fn a_press_while_it_plays_is_done_at_once() {
+        let seek = Press::Seek { position_ms: 5_000 };
+        for press in [Press::Pause, Press::Next, Press::Previous, seek, jump(2, "c")] {
+            let mut run = Run::playing(0);
+            run.press(press);
+            assert_eq!((run.outcomes(), run.waiting()), (vec![(1, Done)], vec![]));
+            assert!(run.out.contains(&Effect::ShowPlace));
+        }
+        let mut run = Run::playing(3);
+        run.press(Press::Next);
+        assert_eq!(run.outcomes(), [(1, Failed)]);
+        assert!(run.out.contains(&Effect::Notify(Notice::Refused(Code::EndOfQueue))));
+    }
+
+    /// Before the first sound.
+    #[test]
+    fn a_press_during_a_start_is_done_when_the_start_takes_it_up() {
+        let begin = |index| {
+            let mut run = Run::new();
+            run.holder.granted(run.now, grant("ls_1"), Some(place(index, 0)), &mut run.out);
+            run
+        };
+        let mut run = begin(2);
+        run.press_as(1, Press::Next);
+        run.press_as(2, Press::Next);
+        run.press_as(3, Press::Seek { position_ms: 5_000 });
+        assert_eq!((run.outcomes(), run.waiting()), (vec![], vec![1, 2, 3]));
+        run.read(Ok(with_songs(queue(2, 1, none()))));
+        assert_eq!(
+            run.outcomes(),
+            [(1, Done), (2, GivenUp), (3, Done)],
+            "there is no song after the last one"
+        );
+        assert_eq!(run.waiting(), [0; 0]);
+
+        // The queue is read by now.
+        run.out.clear();
+        run.press_as(4, Press::Previous);
+        run.press_as(5, jump(3, "x"));
+        assert_eq!(run.outcomes(), [(4, Done), (5, Failed)]);
+        assert!(run.out.contains(&Effect::Notify(Notice::QueueChanged)));
+        run.out.clear();
+        run.press_as(6, Press::Pause);
+        assert_eq!(run.outcomes(), [(6, Done)]);
+    }
+
+    #[test]
+    fn a_press_that_waits_for_a_start_ends_with_it() {
+        type Ends = (&'static str, fn(&mut Run));
+        let ends: [Ends; 8] = [
+            ("its queue is gone", |run| run.read(Err(ReadFailure::Gone))),
+            ("nothing in it can be played", |run| {
+                let mut empty = queue(0, 1, none());
+                empty.items.clear();
+                run.read(Ok(with_songs(empty)));
+            }),
+            ("no sound in time", |run| run.wait(START_MS)),
+            ("a newer start", |run| run.holder.granted(run.now, grant("ls_2"), None, &mut run.out)),
+            ("a start from elsewhere", |run| {
+                run.command(command("load", Some("ls_2"), serde_json::json!({ "index": 0 })));
+            }),
+            ("another device took over", |run| {
+                run.command(command("stop", None, serde_json::json!({ "leaseId": "ls_1" })));
+            }),
+            ("sleep", |run| run.holder.slept(run.now, &mut run.out)),
+            ("signed out", |run| run.holder.signed_out(&mut run.out)),
+        ];
+        for (what, end) in ends {
+            let mut run = Run::new();
+            run.holder.granted(run.now, grant("ls_1"), None, &mut run.out);
+            run.press(Press::Next);
+            end(&mut run);
+            assert_eq!((run.outcomes(), run.waiting()), (vec![(1, GivenUp)], vec![]), "{what}");
+        }
+        let mut run = Run::new();
+        run.holder.granted(run.now, grant("ls_1"), None, &mut run.out);
+        run.press_as(1, Press::Next);
+        run.press_as(2, Press::Pause);
+        let mut ended = run.outcomes();
+        ended.sort_unstable_by_key(|(id, _)| *id);
+        assert_eq!(ended, [(1, GivenUp), (2, Done)]);
+    }
+
+    #[test]
+    fn a_jump_that_waits_for_the_queue_ends_when_it_is_read() {
+        let begin = || {
+            let mut run = Run::playing(0);
+            run.press(jump(3, "z"));
+            assert_eq!((run.outcomes(), run.waiting()), (vec![], vec![1]));
+            run
+        };
+        let mut run = begin();
+        run.read(Ok(edited(3)));
+        assert_eq!((run.outcomes(), run.waiting()), (vec![(1, Done)], vec![]));
+
+        for answer in [Ok(with_songs(queue(0, 2, none()))), Err(ReadFailure::NoAnswer)] {
+            let mut run = begin();
+            run.read(answer);
+            assert_eq!((run.outcomes(), run.waiting()), (vec![(1, Failed)], vec![]));
+            assert!(run.out.contains(&Effect::Notify(Notice::QueueChanged)));
+        }
+
+        let mut run = begin();
+        run.press_as(2, Press::Next);
+        assert_eq!(run.outcomes(), [(1, GivenUp), (2, Done)], "the later press counts");
+    }
+
+    #[test]
+    fn a_jump_that_waits_for_the_queue_ends_with_the_music() {
+        type Ends = (&'static str, fn(&mut Run));
+        let ends: [Ends; 7] = [
+            ("the queue is gone", |run| run.read(Err(ReadFailure::Gone))),
+            ("the queue is empty", |run| {
+                let mut empty = queue(0, 3, none());
+                empty.items.clear();
+                run.read(Ok(with_songs(empty)));
+            }),
+            ("the end of the queue", |run| run.song_ends()),
+            ("no output", |run| run.fails(Reason::NoOutput)),
+            ("busy", |run| run.is_busy()),
+            ("a pause from elsewhere", |run| run.command(command("pause", None, none()))),
+            ("another device took over", |run| {
+                run.command(command("stop", None, serde_json::json!({ "leaseId": "ls_1" })));
+            }),
+        ];
+        for (what, end) in ends {
+            let mut run = Run::playing(3);
+            run.press(jump(4, "z"));
+            end(&mut run);
+            assert_eq!((run.outcomes(), run.waiting()), (vec![(1, GivenUp)], vec![]), "{what}");
+        }
+        // A start from elsewhere that Segno has not confirmed.
+        let mut run = Run::new();
+        run.command(command("play", Some("ls_2"), none()));
+        run.read(Ok(with_songs(queue(0, 1, none()))));
+        run.sounds();
+        run.press(jump(3, "z"));
+        run.written(Err(WriteFailure::NoAnswer));
+        run.is_busy();
+        assert_eq!((run.outcomes(), run.waiting()), (vec![(1, GivenUp)], vec![]));
+    }
+
     fn sent_by(action: &str, from: serde_json::Value) -> QueueCommand {
         let args = serde_json::json!({ "index": 1, "currentIndex": 1, "positionMs": 0 });
         QueueCommand { from: serde_json::from_value(from).unwrap(), ..command(action, Some("ls_2"), args) }
@@ -3985,7 +4199,7 @@ mod tests {
         run.holder.unwanted(run.now, late, None, &mut run.out);
         assert_eq!(
             run.out,
-            [Effect::Press(Press::Switch { queue_id: "q_1".into(), index: None, here: false })]
+            [Effect::Press(Press::Switch { queue_id: "q_1".into(), index: None, here: false }, None)]
         );
     }
 
@@ -3998,12 +4212,12 @@ mod tests {
         run.read(Ok(with_songs(queue(0, 3, none()))));
         run.sounds();
         run.written(Err(WriteFailure::Lost));
-        assert!(run.out.contains(&Effect::Press(Press::Play)));
+        assert!(run.out.contains(&Effect::Press(Press::Play, None)));
 
         let mut run = Run::playing(0);
         run.wait(30_000);
         run.written(Err(WriteFailure::Lost));
-        assert!(!run.out.contains(&Effect::Press(Press::Play)));
+        assert!(!run.out.contains(&Effect::Press(Press::Play, None)));
     }
 
     #[test]
@@ -4050,7 +4264,7 @@ mod tests {
         run.written(Ok(queue(1, 4, none())));
         run.wait(30_000);
         run.written(Err(WriteFailure::Lost));
-        assert!(!run.out.contains(&Effect::Press(Press::Play)), "{:?}", run.out);
+        assert!(!run.out.contains(&Effect::Press(Press::Play, None)), "{:?}", run.out);
     }
 
     /// The other device took over some milliseconds before Pause was pressed here. The music has to stop there.
@@ -4069,7 +4283,8 @@ mod tests {
             if !by_stop {
                 run.written(Err(WriteFailure::Lost));
             }
-            let pauses = run.out.iter().filter(|effect| **effect == Effect::Press(Press::Pause)).count();
+            let pauses =
+                run.out.iter().filter(|effect| **effect == Effect::Press(Press::Pause, None)).count();
             assert_eq!(pauses, 1, "{by_stop}: {:?}", run.out);
             assert!(run.holder.is_following());
         }
@@ -4083,7 +4298,7 @@ mod tests {
         run.written(Err(WriteFailure::NoAnswer));
         run.wait(1_000);
         run.written(Err(WriteFailure::Lost));
-        assert!(!run.out.contains(&Effect::Press(Press::Pause)), "{:?}", run.out);
+        assert!(!run.out.contains(&Effect::Press(Press::Pause, None)), "{:?}", run.out);
     }
 
     /// Pressed while the music is on its way here: the pause itself cancels the take-over, and nothing went wrong.
@@ -4093,7 +4308,9 @@ mod tests {
         let there = serde_json::json!({ "currentIndex": 1, "positionMs": 0 });
         run.command(command("takeover", Some("ls_2"), there));
         run.press(Press::Pause);
-        assert!(run.out.contains(&Effect::Press(Press::Pause)));
+        // It goes on as the user's press: Segno's answer says what becomes of it.
+        assert!(run.out.contains(&Effect::Press(Press::Pause, Some(PressId(1)))));
+        assert_eq!(run.outcomes(), []);
         assert!(!run.out.iter().any(|effect| matches!(effect, Effect::Write { .. })), "{:?}", run.out);
         assert!(run.holder.is_following());
     }
