@@ -113,22 +113,14 @@ final class Music {
     case .volume(let level, let muted): follow(volume: level, isMuted: muted)
     case .readPageAgain: changes += 1
     case .versions(let versions): self.versions = versions
-    // The queue and Skip Album still go by the live view.
-    case .pressed: break
+    case .pressed(let id, let outcome): ended(id, outcome)
     case .rated(let albumID, let rating):
       ratings[albumID] = rating
       // Best New and an artist's mean go by the stars.
       changes += 1
     case .colour(let colour): theme.take(colour)
     case .notice(.disliked(let albumID)): confirmDislike(of: albumID)
-    case .notice(let notice):
-      switch notice {
-      // These are no answer to a press of the player.
-      case .skipped, .notRated: break
-      case .notAdded: queue.notAdded()
-      default: giveUp()
-      }
-      say(Words.of(notice))
+    case .notice(let notice): say(Words.of(notice))
     case .queues(let queues): self.queues = queues
     }
   }
@@ -256,10 +248,11 @@ final class Music {
   func pause() { start(.pause) }
 
   /// A press that loads, plays or pauses: a searched song that still waits for its album comes too late then.
-  func start(_ press: Press) {
+  @discardableResult
+  func start(_ press: Press) -> PressID {
     songPlay?.cancel()
-    player.startsStation = nil
-    core.press(press)
+    player.starts = nil
+    return core.press(press)
   }
 
   func play(album id: String, from index: UInt32 = 0, at positionMs: UInt64 = 0) {

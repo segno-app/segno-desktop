@@ -169,10 +169,18 @@ struct LiveQueueTests {
   private func press(_ press: Press?) -> String { press.map { "\($0)" } ?? "" }
 
   init() {
-    queue = LiveQueue(wait: waits.wait) { [asked] in asked.note("\($0)") }
+    queue = LiveQueue(wait: waits.wait) { [asked] in
+      asked.note("\($0)")
+      return PressID(asked.all.count)
+    }
     queue.lost = { [lost] in lost.note("") }
     names("abcdefgh")
     follow("abcabc", at: 1)
+  }
+
+  /// The core has said what became of every press until now.
+  private func endAll() {
+    for id in 0..<asked.all.count { queue.ended(PressID(id + 1)) }
   }
 
   @Test("a change elsewhere leaves every other song the one it was")
@@ -212,11 +220,14 @@ struct LiveQueueTests {
     let changes = queue.changes
     follow("abcabc", at: 1)
     #expect(asked.all.count == 1)
+    // Segno's list has it, and the next one waits for the core's word on it all the same.
     follow("bcabc", at: 0)
+    #expect(asked.all.count == 1 && shown == "cabcb")
+    endAll()
     #expect(asked.all.dropFirst() == [press(.move(indices: [0], songIds: ["b"], to: 4))])
     follow("cabcb", at: 4)
     #expect(queue.changes == changes && ids == [2, 3, 4, 5, 1].map { before[$0] } && queue.current == before[1])
-    queue.giveUp()
+    endAll()
     #expect(shown == "cabcb")
   }
 
@@ -225,7 +236,7 @@ struct LiveQueueTests {
     let before = ids
     queue.remove([before[3], before[4]])
     #expect(shown == "abcc")
-    queue.giveUp()
+    endAll()
     #expect(ids == before)
     #expect(asked.all.count == 1)
   }
@@ -239,11 +250,12 @@ struct LiveQueueTests {
     #expect(shown == "cbcabd" && asked.all.count == 1)
     // Together with another change of theirs.
     follow("bcabcde", at: 0)
+    endAll()
     #expect(shown == "cbcabde")
     #expect(asked.all.dropFirst() == [press(.move(indices: [4], songIds: ["c"], to: 0))])
     follow("bcabcdef", at: 0)
     #expect(shown == "cbcabdef" && asked.all.count == 2)
-    queue.giveUp()
+    endAll()
     #expect(shown == "bcabcdef" && Array(ids.prefix(5)) == Array(before.dropFirst()))
   }
 
@@ -254,9 +266,11 @@ struct LiveQueueTests {
     queue.remove([before[5]])
     queue.remove([before[1]])
     follow("bcab", at: 0)
+    endAll()
     #expect(shown == "cab" && asked.all.dropFirst() == [press(.remove(indices: [0], songIds: ["b"]))])
-    // Nothing is left of the list it was for, so the next one need not wait for it.
+    // Nothing is left of the list it was for.
     follow("de", at: 0)
+    endAll()
     queue.remove([ids[1]])
     #expect(asked.all.last == press(.remove(indices: [1], songIds: ["e"])))
     follow("de", id: "r")
@@ -264,6 +278,7 @@ struct LiveQueueTests {
     queue.remove([ids[0]])
     #expect(shown.isEmpty && asked.all.count == 4)
     follow("e", id: "r")
+    endAll()
     #expect(shown.isEmpty && asked.all.last == press(.remove(indices: [0], songIds: ["e"])))
   }
 
@@ -292,18 +307,23 @@ struct LiveQueueTests {
     #expect(asked.all == [at(2, "b", "c")])
     let (middle, end) = (queue.gap(before: before[3]), queue.gap(before: nil))
     follow("abdcabc", at: 1)
+    endAll()
     // Behind an edit, before a song that goes with it: then after the one that was before the gap.
     queue.remove([before[4]])
     queue.remove([before[3]])
     drop(middle)
     #expect(asked.all.dropFirst() == [press(.remove(indices: [5], songIds: ["b"]))])
     follow("abdcac", at: 1)
+    endAll()
     follow("abdcc", at: 1)
+    endAll()
     #expect(asked.all.dropFirst(3) == [at(4, "c", "c")])
     follow("abdcdc", at: 1)
+    endAll()
     drop(end)
     #expect(asked.all.last == at(6, "c", nil))
     follow("abdcdcd", at: 1)
+    endAll()
     #expect(asked.all.count == 5)
     follow("abc", id: "r")
     drop(end)
@@ -338,12 +358,14 @@ struct LiveQueueTests {
     queue.remove([ids[0]])
     queue.move([ids[1]], before: ids[0])
     follow("c", id: "t")
+    endAll()
     #expect(lost.all.count == 2 && asked.all.count == 3 && shown == "c")
     // A removal of what is gone is done.
     follow("abc", id: "u")
     queue.remove([ids[0]])
     queue.remove([ids[0]])
     follow("c", id: "u")
+    endAll()
     #expect(lost.all.count == 2 && shown == "c")
   }
 
@@ -365,9 +387,11 @@ struct LiveQueueTests {
     #expect(asked.all.last == insert("c", 1, "a") && lost.all.isEmpty)
     // What comes after them waits for all.
     queue.remove([ids[0]])
-    follow("ab", id: "n")
-    #expect(asked.all.count == 3)
+    queue.ended(1)
+    queue.ended(3)
     follow("abc", id: "n")
+    #expect(asked.all.count == 3)
+    queue.ended(2)
     #expect(asked.all.last == press(.remove(indices: [0], songIds: ["a"])) && lost.all.isEmpty)
   }
 
@@ -391,13 +415,25 @@ struct LiveQueueTests {
     queue.remove([before[1], before[2]])
     #expect(shown == "a" && asked.all == [press(.remove(indices: [1, 2], songIds: ["b", "c"]))])
     follow("ade", at: 0, station: "calm")
+    endAll()
     #expect(shown == "ade" && ids[0] == before[0])
     // The next one is not held up.
     queue.move([ids[2]], before: ids[1])
     #expect(shown == "aed" && asked.all.last == press(.move(indices: [2], songIds: ["e"], to: 1)))
     // Segno refuses it.
-    queue.giveUp()
+    endAll()
     #expect(shown == "ade")
+  }
+
+  @Test("a move to the end that Segno has made is not made again behind what came after it")
+  func movedToTheEnd() {
+    follow("abc", at: 0, station: "calm")
+    let before = ids
+    queue.move([before[0]], before: nil)
+    follow("bcade", at: 2, station: "calm")
+    #expect(shown == "bcade" && Array(ids.prefix(3)) == [1, 2, 0].map { before[$0] })
+    endAll()
+    #expect(shown == "bcade" && asked.all.count == 1)
   }
 
   @Test("the mark stays with its song in a new list, and where it is while the song is in none")
@@ -457,15 +493,6 @@ struct LiveQueueTests {
     #expect(shown == "cabd" && ids[1] == before[1] && ids[2] == before[2])
   }
 
-  @Test("an edit that is never answered is taken back")
-  func noAnswer() async throws {
-    let before = ids
-    queue.remove([before[0]])
-    #expect(try await eventually { waits.all == [LiveQueue.longestAnswer] } && shown == "bcabc")
-    waits.pass(LiveQueue.longestAnswer)
-    #expect(try await eventually { ids == before })
-  }
-
   // MARK: Edits after songs were added
 
   private func insert() { queue.insert(.ids(ids: ["d", "e"]), at: queue.gap(before: ids[3])) }
@@ -481,10 +508,12 @@ struct LiveQueueTests {
     follow("fabcabc", at: 2)
     #expect(asked.all.count == 1 && shown == "fcabca")
     follow("fabcdeabc", at: 2)
+    endAll()
     #expect(shown == "fcabcdea" && queue.current == before[1])
     #expect(asked.all.dropFirst() == [press(.remove(indices: [7], songIds: ["b"]))])
     let after = ids
     follow("fabcdeac", at: 2)
+    endAll()
     #expect(asked.all.dropFirst(2) == [press(.move(indices: [7], songIds: ["c"], to: 1))])
     follow("fcabcdea", at: 3)
     #expect(ids == after)
@@ -554,7 +583,7 @@ struct LiveQueueTests {
       // The Mac goes to sleep: the core gives the album up.
       queue.letGo()
       #expect(asked.all.count == count + 1, "\(name)")
-      queue.giveUp()
+      endAll()
       #expect(ids == before, "\(name)")
     }
   }
@@ -567,8 +596,10 @@ struct LiveQueueTests {
     queue.append(.ids(ids: ["f"]))
     #expect(asked.all.count == 1)
     follow("abcabcde", at: 1)
+    endAll()
     #expect(asked.all.dropFirst() == [press(.move(indices: [0], songIds: ["a"], to: 7))])
     follow("bcabcdea", at: 0)
+    endAll()
     #expect(asked.all.dropFirst(2) == [press(.append(songs: .ids(ids: ["f"])))])
   }
 
@@ -582,6 +613,7 @@ struct LiveQueueTests {
       queue.remove([before[0]])
       for list in lists { follow(list, id: id) }
       #expect(shown == "bcabcde" && Array(ids.prefix(5)) == Array(before.dropFirst()), "\(lists)")
+      endAll()
       // Nothing is waited for any more.
       let count = asked.all.count
       queue.remove([ids[0]])
@@ -590,25 +622,38 @@ struct LiveQueueTests {
     #expect(lost.all.isEmpty)
   }
 
-  @Test("they are sent as well when the songs were refused, or nothing is heard of them")
-  func editsAfterRefusedSongs() async throws {
+  @Test("they are sent as well when the songs were refused")
+  func editsAfterRefusedSongs() {
     let before = ids
     let remove = press(.remove(indices: [0], songIds: ["a"]))
     queue.append(.artist(id: "ar", order: .discography, shuffle: false))
     queue.remove([before[0]])
     #expect(asked.all.count == 1 && shown == "bcabc")
-    queue.giveUp()
+    endAll()
     #expect(asked.all.last == remove && asked.all.count == 2 && shown == "bcabc")
     // Now this one is refused.
-    queue.giveUp()
+    endAll()
     #expect(ids == before)
+  }
 
-    queue.playNext(.ids(ids: ["d"]))
+  @Test("only its own result ends a press")
+  func ownResult() {
+    let before = ids
+    queue.append(.album(id: "al"))
+    queue.append(.ids(ids: ["d"]))
     queue.remove([before[0]])
+    #expect(asked.all.count == 3 && shown == "bcabc")
+    // Next, for example, failed.
+    queue.ended(9)
+    queue.ended(1)
+    #expect(shown == "bcabc")
+    queue.ended(3)
+    #expect(shown == "abcabc")
+    // The song is still on its way.
+    queue.move([before[0]], before: nil)
     #expect(asked.all.count == 3)
-    #expect(try await eventually { waits.all == [LiveQueue.longestAnswer] })
-    waits.pass(LiveQueue.longestAnswer)
-    #expect(try await eventually { asked.all.count == 4 } && asked.all.last == remove && shown == "bcabc")
+    queue.ended(2)
+    #expect(asked.all.count == 4)
   }
 
   @Test("in another queue nothing is left of them")

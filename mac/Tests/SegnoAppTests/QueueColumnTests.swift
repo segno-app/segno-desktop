@@ -115,6 +115,7 @@ final class QueueColumnTests {
     #expect(table.selectedRowIndexes.isEmpty)
     #expect(asked.all == ["\(Press.remove(indices: [2, 3], songIds: ["s2", "s3"]))"])
     hear(.notice(notice: .queueChanged))
+    hear(.pressed(id: 1, outcome: .failed))
     #expect(try await eventually { table.numberOfRows == 52 && music.said != nil })
     #expect(music.queue.rows.ids == ids)
     // What had gone comes back like any other song.

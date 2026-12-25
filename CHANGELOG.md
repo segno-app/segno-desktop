@@ -9,6 +9,7 @@ The number in `Cargo.toml` is raised to that of the next release just before it.
 - When a device can't play the music it was given, the music stays on the device where it was.
 - The app says when its version and the server's don't fit together, and which of the two needs an update.
 - After another device has changed the queue, the mark for the playing song stays on the right song.
+- **Mac:** When something you press fails, only that goes back. Other changes to the queue that are still on their way stay as you made them.
 
 ## 0.4.0
 

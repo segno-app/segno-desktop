@@ -325,26 +325,48 @@ final class PlayerTests {
     #expect(asked.all == [said(.transfer(deviceId: "pixel"))])
   }
 
-  /// A press that never gets an answer does not wait for ever.
-  @Test func theLongestWait() async throws {
+  /// The last press.
+  private var press: PressID { PressID(core.presses.withLock(\.count)) }
+
+  /// REQ-CON-14: whatever the outcome is, the buttons come back.
+  @Test func aResultEndsTheWait() async throws {
     let live = Live.sample(state: .playing, here: here(1, 0), holder: "mac", station: "liked")
     try await say(.live(live: live))
-    music.choose(station("calm", "Calm"))
-    #expect(music.player.startsStation == "calm")
-    #expect(try await eventually { waits.all.filter { $0 != LiveQueue.longestRead } == [Player.longestAnswer] })
-    waits.pass(Player.longestAnswer)
-    #expect(try await eventually { music.player.startsStation == nil })
+    for outcome in [Outcome.done, .givenUp, .failed] {
+      music.choose(station("calm", "Calm"))
+      try await say(.pressed(id: press + 1, outcome: outcome), .notice(notice: .segnoDidNotAnswer))
+      #expect(music.player.startsStation == "calm", "this was about something else")
+      try await say(.pressed(id: press, outcome: outcome))
+      #expect(music.player.startsStation == nil)
 
-    music.dislikeAlbum()
-    #expect(!music.canSkipAlbum)
-    #expect(try await eventually { waits.all.filter { $0 != LiveQueue.longestRead } == [Player.longestAnswer] })
-    waits.pass(Player.longestAnswer)
-    #expect(try await eventually { music.canSkipAlbum })
-
+      music.dislikeAlbum()
+      try await say(.notice(notice: .segnoDidNotAnswer))
+      #expect(!music.canSkipAlbum)
+      try await say(.pressed(id: press, outcome: outcome))
+      #expect(music.canSkipAlbum)
+    }
     // Another queue, or none, is not that DJ.
     music.choose(station("calm", "Calm"))
     music.start(.new)
     #expect(music.player.startsStation == nil)
+    // Nor does the first of two end the wait for the second.
+    music.choose(station("calm", "Calm"))
+    let first = press
+    music.choose(station("party", "Party"))
+    try await say(.pressed(id: first, outcome: .givenUp))
+    #expect(music.player.startsStation == "party")
+  }
+
+  @Test func aSeekThatIsGivenUpGoesBack() async throws {
+    var live = Live.sample(state: .paused)
+    live.place = place(30_000, running: false)
+    live.canGoBack = true
+    try await say(.live(live: live))
+    music.seek(to: 90_000)
+    try await say(.pressed(id: press + 1, outcome: .done))
+    #expect(music.position.place.positionMs == 90_000)
+    try await say(.pressed(id: press, outcome: .givenUp))
+    #expect(music.position.place.positionMs == 30_000)
   }
 
   /// Nobody clears them while the window is closed, so they go by themselves.
@@ -426,7 +448,8 @@ final class PlayerTests {
     #expect(music.player.startsStation == "calm")
 
     // Its name is learned, wherever it was started.
-    try await say(.live(live: .sample(state: .playing, holder: "mac", station: "calm")))
+    try await say(
+      .live(live: .sample(state: .playing, holder: "mac", station: "calm")), .pressed(id: press, outcome: .done))
     #expect(music.player.startsStation == nil)
     #expect(try await eventually { music.stationName("calm") == "Calm" })
     #expect(DJButton.words(station: "Calm") == "DJ, Calm")
@@ -464,27 +487,8 @@ final class PlayerTests {
     // The song goes on, and that is no answer.
     try await say(.live(live: live))
     #expect(!music.canSkipAlbum && !music.canDislike && asked.all.filter { $0 != "stations" } == [said(.skipAlbum)])
-    // Nor is an edit, before or after the song.
-    live.queue?.items = ["s0", "s1", "s2", "s3", "s4"]
-    live.queue?.albumIds = ["al0", "al1", "al2", "al2", "al4"]
-    live.queue?.currentIndex = 2
-    try await say(.live(live: live))
-    #expect(!music.canSkipAlbum && !music.canDislike)
-    live.queue?.items = ["s7", "s8"]
-    live.queue?.albumIds = [nil, nil]
-    live.queue?.currentIndex = 0
-    try await say(.live(live: live))
-    #expect(music.canSkipAlbum)
-    // A song of no album is skipped alone.
-    music.skipAlbum()
-    live.queue?.currentIndex = 1
-    try await say(.live(live: live))
+    try await say(.pressed(id: press, outcome: .done))
     #expect(music.canSkipAlbum && music.canDislike)
-
-    music.dislikeAlbum()
-    #expect(!music.canSkipAlbum)
-    ear?.update(update: .notice(notice: .segnoDidNotAnswer))
-    #expect(try await eventually { music.canSkipAlbum })
   }
 
   /// REQ-QUE-07: once Segno has taken a dislike, it can be undone.
@@ -546,9 +550,8 @@ final class PlayerTests {
   @Test func aDislikeThatIsRefusedSaysOnlyThat() async throws {
     try await say(.live(live: .sample(state: .playing, here: here(1, 0), holder: "mac", station: "liked")))
     music.dislikeAlbum()
-    ear?.update(update: .notice(notice: .segnoDidNotAnswer))
-    #expect(try await eventually { music.said != nil })
-    #expect(music.player.disliked == nil && music.canSkipAlbum)
+    try await say(.notice(notice: .segnoDidNotAnswer), .pressed(id: press, outcome: .failed))
+    #expect(music.said != nil && music.player.disliked == nil && music.canSkipAlbum)
   }
 
   // MARK: Shuffle, Repeat and what comes next

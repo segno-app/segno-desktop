@@ -30,19 +30,18 @@ final class Dislike: Equatable, Sendable {
 /// What the player shows beside the live queue, and what it waits for.
 @MainActor @Observable
 final class Player {
-  /// By then the core has said what became of a press (REQ-CON-06).
-  nonisolated static let longestAnswer: Duration = .seconds(11)
-
   /// The songs of the live queue.
   fileprivate(set) var songs: [String: Song] = [:]
   /// This Mac's own, from 0 to 1.
   fileprivate(set) var volume = 1.0
   fileprivate(set) var isMuted = false
   fileprivate(set) var stations = Read<[Station]>()
+  /// The press for a DJ that does not play yet.
+  var starts: (press: PressID, station: String)?
   /// The DJ that was chosen and does not play yet.
-  var startsStation: String?
-  /// Where an album was skipped or disliked, until Segno's queue is somewhere else.
-  fileprivate(set) var skipsFrom: SkipPlace?
+  var startsStation: String? { starts?.station }
+  /// Skip Album or Dislike, until the core has said what became of it.
+  fileprivate(set) var skips: PressID?
   /// The dislike that Segno has taken, as long as its message shows.
   fileprivate(set) var disliked: Dislike?
 
@@ -54,7 +53,6 @@ final class Player {
   @ObservationIgnored fileprivate var dislikes: Dislike?
   /// The running DJ whose name was asked for.
   @ObservationIgnored fileprivate var askedFor: String?
-  @ObservationIgnored fileprivate var patience: Task<Void, Never>?
   @ObservationIgnored fileprivate var reading: Task<Void, Never>?
 
   init() {}
@@ -70,22 +68,6 @@ extension Live {
   }
 }
 
-/// The album that a DJ's queue is at, or the song if it has none: such a song is skipped alone. Songs that somebody adds or
-/// removes meanwhile leave it the same.
-struct SkipPlace: Equatable {
-  let queueID: String
-  let album: String?
-  let song: String?
-
-  init?(_ queue: Queue) {
-    let index = Int(queue.currentIndex)
-    guard queue.items.indices.contains(index) else { return nil }
-    queueID = queue.id
-    album = queue.albumIds.indices.contains(index) ? queue.albumIds[index] : nil
-    song = album == nil ? queue.items[index] : nil
-  }
-}
-
 // MARK: What the core says
 
 extension Music {
@@ -94,8 +76,6 @@ extension Music {
     player.told = live
     let shown = live.withoutPlace
     if shown != self.live { self.live = shown }
-    if let id = player.startsStation, live.queue?.station == id { player.startsStation = nil }
-    if let place = player.skipsFrom, live.queue.flatMap(SkipPlace.init) != place { player.skipsFrom = nil }
     if let dislike = player.disliked, let before, before.entry != now?.entry, before.albumID != dislike.albumID {
       // The next song ends its message, but not the skip that the dislike itself made.
       player.disliked = nil
@@ -121,13 +101,13 @@ extension Music {
     if player.levels == 0 { (player.volume, player.isMuted) = (volume, isMuted) }
   }
 
-  /// A press did not work, so nothing is waited for any more.
-  func giveUp() {
-    player.patience?.cancel()
-    if player.startsStation != nil { player.startsStation = nil }
-    if player.skipsFrom != nil { player.skipsFrom = nil }
-    if player.disliked != nil { player.disliked = nil }
-    queue.giveUp()
+  /// The core has said what became of a press. A notice has the words when it failed, and `live` shows what is true.
+  func ended(_ press: PressID, _ outcome: Outcome) {
+    if player.starts?.press == press { player.starts = nil }
+    if player.skips == press { (player.skips, player.dislikes) = (nil, nil) }
+    queue.ended(press)
+    // The place that a seek asked for. It never came, so nothing else takes it back.
+    if outcome != .done { followPlace() }
   }
 
   private func followPlace() {
@@ -140,16 +120,6 @@ extension Music {
     if isOver || isStarting || output?.online == false { place.running = false }
     if place.durationMs == 0 || isOver { place.durationMs = now?.durationMs ?? 0 }
     position.take(place)
-  }
-
-  /// A press that never gets an answer must not wait for ever.
-  private func waitForAnswer() {
-    player.patience?.cancel()
-    player.patience = Task { [weak self, wait] in
-      do { try await wait(Player.longestAnswer) } catch { return }
-      self?.player.startsStation = nil
-      self?.player.skipsFrom = nil
-    }
   }
 }
 
@@ -204,7 +174,7 @@ extension Music {
   var canSeek: Bool { canGoBack && position.place.durationMs > 0 }
 
   /// Not again before Segno has skipped the one before: it would skip the next album too.
-  var canSkipAlbum: Bool { live?.queue?.station != nil && now != nil && player.skipsFrom == nil }
+  var canSkipAlbum: Bool { live?.queue?.station != nil && now != nil && player.skips == nil }
 
   /// A DJ's queue has neither Shuffle nor Repeat (REQ-QUE-07).
   var hasModes: Bool { live?.queue.map { $0.station == nil } == true }
@@ -336,9 +306,7 @@ extension Music {
 extension Music {
   func skipAlbum() {
     guard canSkipAlbum else { return }
-    player.skipsFrom = live?.queue.flatMap(SkipPlace.init)
-    waitForAnswer()
-    core.press(.skipAlbum)
+    player.skips = core.press(.skipAlbum)
   }
 
   /// A DJ goes on where it was, or starts. The one that plays plays on, and with nothing queued it starts again.
@@ -347,9 +315,8 @@ extension Music {
       if !showsPause { play() }
       return
     }
-    start(.load(what: .station(id: station.id), index: 0, positionMs: 0))
-    player.startsStation = station.id
-    waitForAnswer()
+    let press = start(.load(what: .station(id: station.id), index: 0, positionMs: 0))
+    player.starts = (press, station.id)
   }
 
   func readStations() async {
@@ -371,11 +338,9 @@ extension Music {
   /// The album that plays never comes on this DJ again, and the next one starts.
   func dislikeAlbum() {
     guard canDislike, let now, let albumID = now.albumID, let station = live?.queue?.station else { return }
-    player.skipsFrom = live?.queue.flatMap(SkipPlace.init)
     player.dislikes = Dislike(
       stationID: station, stationName: stationName(station) ?? "this DJ", albumID: albumID, albumName: now.albumName)
-    waitForAnswer()
-    core.press(.dislike(albumId: albumID))
+    player.skips = core.press(.dislike(albumId: albumID))
   }
 
   /// Segno took it. From now on it can be undone.

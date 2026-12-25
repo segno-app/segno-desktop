@@ -4,20 +4,16 @@ import SegnoClient
 /// The songs of the live queue as the lists show them (REQ-QUE-01 to 04). A DJ's queue is changed like any other.
 ///
 /// Segno names only songs, so the entries get their identity here: with it a selection, the scrolled place and a drag stay
-/// on the same rows when the queue changes. What is moved or removed here shows at once. Segno's own list is back when a
-/// press was refused.
+/// on the same rows when the queue changes. What is moved or removed here shows at once, until the core has said what became
+/// of it: from then on Segno's own list counts (REQ-CON-14).
 ///
 /// A move or removal names places in the list as Segno has it. The core finds them again when somebody else was first, but
 /// it knows only songs: of two that are alike it cannot tell which one was meant. So one edit is on its way at a time, and
-/// the next one waits until Segno shows it, or the songs that were added before it. Additions need not wait for each
+/// the next one waits for its result, or for that of the songs that were added before it. Additions need not wait for each
 /// other: the core keeps their order, also when it has to read an album first (REQ-CON-13). While it reads one, an edit
 /// goes out before it, unless the place of the album depends on that.
 @MainActor @Observable
 final class LiveQueue {
-  /// By then the core has said what became of a press (REQ-CON-06).
-  nonisolated static let longestAnswer: Duration = .seconds(11)
-  /// So long the core tries to read the songs of an album or a playlist.
-  nonisolated static let longestSongs: Duration = .seconds(10)
   /// Songs that just came are read by then, if they can be.
   nonisolated static let longestRead: Duration = .seconds(1)
 
@@ -37,27 +33,35 @@ final class LiveQueue {
     }
   }
 
-  /// On their way to Segno.
+  /// A removal or a move on its way to Segno.
+  private struct Sent {
+    let id: PressID
+    let edit: Edit
+    /// Segno's list has it already, as far as that can be seen.
+    var isIn = false
+  }
+
+  /// Songs on their way to Segno.
   private struct Addition {
+    let id: PressID
     /// Where it was dropped. Nil for Play Next, whose place Segno finds.
     let gap: Gap?
-    /// Nil when only the core or Segno knows them.
-    let songs: Set<String>?
     /// The core reads them first.
     let isRead: Bool
 
-    init(_ edit: Edit, _ songs: Songs) {
+    init(_ id: PressID, _ edit: Edit, _ songs: Songs) {
+      self.id = id
       gap =
         switch edit {
         case .insert(_, let gap): gap
         case .append: Gap(queueID: nil, after: nil, before: nil)
         case .remove, .move, .playNext: nil
         }
-      switch songs {
-      case .ids(let ids): (self.songs, isRead) = (Set(ids), false)
-      case .artist: (self.songs, isRead) = (nil, false)
-      case .album, .disc, .playlist: (self.songs, isRead) = (nil, true)
-      }
+      isRead =
+        switch songs {
+        case .ids, .artist: false
+        case .album, .disc, .playlist: true
+        }
     }
   }
 
@@ -84,8 +88,7 @@ final class LiveQueue {
   @ObservationIgnored private var queueID: String?
   /// As Segno has it.
   @ObservationIgnored private var told: [QueueSong] = []
-  /// On its way to Segno.
-  @ObservationIgnored private var sentEdit: Edit?
+  @ObservationIgnored private var sentEdit: Sent?
   @ObservationIgnored private var adds: [Addition] = []
   /// Shown already, and sent one after the other when nothing else is on its way.
   @ObservationIgnored private var held: [Edit] = []
@@ -96,13 +99,12 @@ final class LiveQueue {
   @ObservationIgnored private var lastID = 0
   /// Where Segno says that the queue stands.
   @ObservationIgnored private var place: QueueEntry?
-  @ObservationIgnored private var patience: Task<Void, Never>?
   @ObservationIgnored private var reading: Task<Void, Never>?
 
   @ObservationIgnored private let wait: Wait
-  @ObservationIgnored private let press: @MainActor (Press) -> Void
+  @ObservationIgnored private let press: @MainActor (Press) -> PressID
 
-  init(wait: @escaping Wait = realWait, press: @escaping @MainActor (Press) -> Void) {
+  init(wait: @escaping Wait = realWait, press: @escaping @MainActor (Press) -> PressID) {
     (self.wait, self.press) = (wait, press)
   }
 
@@ -122,23 +124,12 @@ final class LiveQueue {
       // A first queue is made for the songs that are on their way, and what waits for them is still right.
       queueID = queue?.id
       let sent = sent
-      if sentEdit != nil, items == sent.map(\.songID) {
-        sentEdit = nil
-        take(named(sent, albumIDs))
-      } else {
-        // Somebody else was first, and the core sends the edit again. Or both changes came together.
-        if sentEdit != nil, common(items, sent) > common(items, told) {
-          (sentEdit, told) = (nil, sent)
-        }
-        let known = Set(told.map(\.id))
-        let list = entries(items, albumIDs, among: told)
-        let new = Set(list.lazy.filter { !known.contains($0.id) }.map(\.songID))
-        if !new.isEmpty, let add = adds.firstIndex(where: { $0.songs?.isDisjoint(with: new) != true }) {
-          adds.remove(at: add)
-        }
-        if let edit = sentEdit, after(edit, list) == list { sentEdit = nil }
-        take(list)
+      if items == sent.map(\.songID) || common(items, sent) > common(items, told) {
+        sentEdit?.isIn = true
+        told = sent
       }
+      // Without the edit somebody else was first, and the core sends it again.
+      take(entries(items, albumIDs, among: told))
       sendHeld()
     } else if albumIDs != told.map(\.albumID) {
       // The library was read again.
@@ -169,19 +160,16 @@ final class LiveQueue {
     show()
   }
 
-  /// A press did not work: back to Segno's list. What waited for it goes now.
-  func giveUp() {
-    guard sentEdit != nil || !adds.isEmpty else { return }
-    (sentEdit, adds) = (nil, [])
-    show()
-    sendHeld()
-  }
-
-  /// The core could not read the songs of the first one that it had to read. The others go on.
-  func notAdded() {
-    guard let add = adds.firstIndex(where: \.isRead) else { return }
-    adds.remove(at: add)
-    show()
+  /// The core has said what became of this press. Whatever it was, Segno's list has the last word, and what waited for it
+  /// goes now.
+  func ended(_ id: PressID) {
+    if sentEdit?.id == id {
+      sentEdit = nil
+    } else if let add = adds.firstIndex(where: { $0.id == id }) {
+      adds.remove(at: add)
+    } else {
+      return
+    }
     sendHeld()
   }
 
@@ -231,7 +219,6 @@ final class LiveQueue {
   private func show(_ isLate: Bool = false) {
     reading?.cancel()
     let list = list
-    if sentEdit == nil, adds.isEmpty { patience?.cancel() }
     if !isLate, list.contains(where: { songs[$0.songID] == nil && !gone.contains($0.songID) }) {
       reading = Task { [weak self, wait] in
         do { try await wait(Self.longestRead) } catch { return }
@@ -253,7 +240,10 @@ final class LiveQueue {
   // MARK: Edits
 
   /// As it will be at Segno when it reads the next press, but for songs on their way there.
-  private var sent: [QueueSong] { sentEdit.map { after($0, told) } ?? told }
+  private var sent: [QueueSong] {
+    guard let sentEdit, !sentEdit.isIn else { return told }
+    return after(sentEdit.edit, told)
+  }
 
   /// As the user sees it.
   private var list: [QueueSong] { held.reduce(sent) { list, edit in after(edit, list) } }
@@ -295,9 +285,7 @@ final class LiveQueue {
         continue
       }
       if let songs = edit.songs {
-        adds.append(Addition(edit, songs))
-        waitForAnswer()
-        press(made)
+        adds.append(Addition(press(made), edit, songs))
         continue
       }
       let list = after(edit, told)
@@ -307,15 +295,13 @@ final class LiveQueue {
         followPlace()
         continue
       }
-      sentEdit = edit
-      waitForAnswer()
-      press(made)
+      sentEdit = Sent(id: press(made), edit: edit)
     }
     show()
     if isLost { lost() }
   }
 
-  /// For songs that will be there with Segno's next answer, or for those whose place would be another one after this edit.
+  /// For songs that will be there soon, or for those whose place would be another one after this edit.
   private func waits(_ edit: Edit) -> Bool {
     guard edit.songs == nil, let first = adds.first else { return false }
     // Whatever was added after one that is read waits for it in the core.
@@ -391,18 +377,7 @@ final class LiveQueue {
   private func add(_ edit: Edit, _ songs: Songs) {
     if case .ids(let ids) = songs, ids.isEmpty { return }
     if !held.isEmpty { return make(edit) }
-    adds.append(Addition(edit, songs))
-    waitForAnswer()
-    if let press = press(for: edit) { self.press(press) }
-  }
-
-  private func waitForAnswer() {
-    let longest = Self.longestAnswer + Self.longestSongs * adds.count(where: \.isRead)
-    patience?.cancel()
-    patience = Task { [weak self, wait] in
-      do { try await wait(longest) } catch { return }
-      self?.giveUp()
-    }
+    if let made = press(for: edit) { adds.append(Addition(press(made), edit, songs)) }
   }
 
   func jump(to id: Int) -> Press? {

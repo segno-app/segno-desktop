@@ -30,6 +30,11 @@ struct QueuePressTests {
 
   private func said(_ press: Press) -> String { "\(press)" }
 
+  /// The core has said what became of every press until now.
+  private func endAll() {
+    for id in 0..<core.presses.withLock(\.count) { music.queue.ended(PressID(id + 1)) }
+  }
+
   /// The live queue is s1, s2, s3 at s2.
   private func say(_ live: Live) async throws {
     let before = music.changes
@@ -52,9 +57,9 @@ struct QueuePressTests {
       music.queue.remove([music.queue.rows.ids[0]])
       #expect(asked.all.count == before + 1 && music.queue.rows.ids.count == 2, "\(index)")
       // Refused. The song goes, and that is refused as well.
-      music.queue.giveUp()
+      endAll()
       #expect(asked.all.last == said(.remove(indices: [0], songIds: ["s1"])), "\(index)")
-      music.queue.giveUp()
+      endAll()
       #expect(music.queue.rows.ids.count == 3, "\(index)")
     }
   }
@@ -74,13 +79,13 @@ struct QueuePressTests {
     #expect(asked.all == drops.map { at($0.1) })
     #expect(music.drop([.songs([])], before: nil) && asked.all.count == drops.count)
     // One comes before an edit that waits, and the next ones stay behind it.
-    music.queue.giveUp()
+    endAll()
     music.queue.remove([ids[0]])
     #expect(music.drop([.album("al")], before: nil))
     music.addToQueue(["y"])
     music.playNext(album: "al")
     #expect(asked.all.count == drops.count + 1)
-    music.queue.giveUp()
+    endAll()
     #expect(
       asked.all.suffix(3) == [
         said(.insert(songs: .album(id: "al"), at: 3, before: "s3", after: nil)), said(.append(songs: .ids(ids: ["y"]))),
@@ -101,6 +106,7 @@ struct QueuePressTests {
       (.gone, Words.of(read: ReadError.Gone)), (.noAnswer, Words.of(read: ReadError.NoAnswer)),
       (.empty, "There are no songs in it."),
     ]
+    hear(.pressed(id: 1, outcome: .failed))
     for (why, words) in words {
       hear(.notice(notice: .notAdded(why: why)))
       #expect(try await eventually { music.said?.words == words })
@@ -108,6 +114,7 @@ struct QueuePressTests {
       #expect(asked.all.count == 2)
     }
     music.queue.follow(.sample(["s1", "s2", "s3", "n"]), at: nil)
+    music.queue.ended(2)
     #expect(asked.all.last == said(.move(indices: [0], songIds: ["s1"], to: 3)))
   }
 
@@ -121,7 +128,7 @@ struct QueuePressTests {
       #expect(asked.all.last == said(.append(songs: .album(id: "al"))))
       end(music)
       #expect(asked.all.contains(move) && asked.all.last == last)
-      music.queue.giveUp()
+      endAll()
     }
   }
 
@@ -136,10 +143,12 @@ struct QueuePressTests {
     live.queue?.items = ["s2", "s1", "s3"]
     live.queue?.currentIndex = 0
     try await say(live)
+    endAll()
     #expect(music.dropToPlayNext([.queue([ids[2]])]))
     #expect(asked.all.last == said(.move(indices: [2], songIds: ["s3"], to: 1)))
     live.queue?.items = ["s2", "s3", "s1"]
     try await say(live)
+    endAll()
     #expect(music.dropToPlayNext([.songs(["x"])]))
     #expect(
       try await eventually {
@@ -154,9 +163,12 @@ struct QueuePressTests {
     #expect(music.drop([.queue([ids[2]])], before: ids[0]))
     #expect(asked.all.last == said(.move(indices: [2], songIds: ["s3"], to: 0)))
     #expect(music.queue.rows.ids == [ids[2], ids[0], ids[1]])
+    // What is said about something else takes nothing back.
     hear(.notice(notice: .refused(why: .queueChanged)))
     #expect(try await eventually { music.said?.words == "The queue changed meanwhile" })
-    #expect(music.queue.rows.ids == ids)
+    #expect(music.queue.rows.ids != ids)
+    hear(.pressed(id: 1, outcome: .failed))
+    #expect(try await eventually { music.queue.rows.ids == ids })
     #expect(music.drop([.songs(["x"])], before: nil))
     #expect(
       try await eventually {

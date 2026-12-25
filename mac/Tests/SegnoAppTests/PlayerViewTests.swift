@@ -268,7 +268,7 @@ final class PlayerViewTests {
     try await say(.notice(notice: .disliked(albumId: album)))
     live.queue?.items = [next]
     live.queue?.albumIds = [next]
-    try await say(.live(live: live))
+    try await say(.live(live: live), .pressed(id: PressID(core.presses.withLock(\.count)), outcome: .done))
     try #require(music.player.disliked?.albumID == album)
   }
 

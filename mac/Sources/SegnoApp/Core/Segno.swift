@@ -34,7 +34,10 @@ extension Segno {
   }
 }
 
+/// What the core calls a press. `Update.pressed` says once what became of it (REQ-CON-14).
+typealias PressID = UInt64
+
 extension SegnoCoreProtocol {
-  /// For whoever does not wait for `Update.pressed`.
-  func press(_ press: Press) { _ = self.press(press: press) }
+  @discardableResult
+  func press(_ press: Press) -> PressID { self.press(press: press) }
 }
