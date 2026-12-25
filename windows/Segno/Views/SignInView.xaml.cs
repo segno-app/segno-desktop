@@ -10,7 +10,7 @@ namespace Segno.WinUI.Views;
 
 /// <summary>
 /// Sign in: server, user name and password for a device token. The password goes to Segno once and
-/// is kept nowhere; with "Keep me signed in" the token goes to Windows Credential Manager.
+/// is kept nowhere; the token goes to Windows Credential Manager.
 /// </summary>
 public sealed partial class SignInView : UserControl
 {
@@ -22,6 +22,9 @@ public sealed partial class SignInView : UserControl
     private readonly Action<SignedIn, string> _signedIn;
 
     private readonly Action? _cancelled;
+
+    /// <summary>Only a test run's sign-in can end with the app.</summary>
+    private bool _keep = true;
 
     /// <summary><paramref name="message"/>: why the person is here. <paramref name="cancelled"/>: a sign-in is still
     /// there to go back to ("Edit sign-in…").</summary>
@@ -73,13 +76,13 @@ public sealed partial class SignInView : UserControl
             var account = SignedIn.From(session);
             try
             {
-                SignInStore.Save(account, session.Token, keep: KeepSignedIn.IsChecked == true);
+                SignInStore.Save(account, session.Token, _keep);
             }
             catch (Win32Exception error)
             {
                 Log.Failed("keeping the sign-in", error);
                 await SegnoClientFfiMethods.SignOut(address, session.Token, device);
-                ShowError(CredentialsError, "Windows did not keep the sign-in. Untick “Keep me signed in” to go on without it.");
+                ShowError(CredentialsError, "Windows did not keep the sign-in. Try again.");
                 return;
             }
             leaving = true;
@@ -111,7 +114,7 @@ public sealed partial class SignInView : UserControl
         UserName.Text = text[..colon];
         Password.Password = text[(colon + 1)..at];
         Server.Text = text[(at + 1)..];
-        KeepSignedIn.IsChecked = keep;
+        _keep = keep;
         OnSignIn(this, new RoutedEventArgs());
     }
 

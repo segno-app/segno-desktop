@@ -19,8 +19,6 @@
                      PasswordChanged="OnPasswordChanged" KeyDown="OnPasswordKeyDown" />
         <TextBlock x:Name="CredentialsError" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-        <CheckBox x:Name="KeepSignedIn" Margin="0,18,0,0" IsChecked="True" FontSize="13"
-                  Content="Keep me signed in (saved in Windows Credential Manager)" />
         <Button x:Name="SignInButton" AutomationProperties.Name="Sign in" Margin="0,24,0,0" Height="36" HorizontalAlignment="Stretch"
                 Style="{StaticResource AccentButtonStyle}" Click="OnSignIn" IsEnabled="False">
           <Grid>
