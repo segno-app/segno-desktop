@@ -59,6 +59,13 @@ public sealed class QueueListTests
         "[Album a] [Disc 1] a11 a12 [Disc 2] a21 a22 b1 +[Album a] +a31 +a32 +a33")]
     public void OnlyWhatChangedIsNew(string before, string after, string rows) => Assert.Equal(rows, After(before, after));
 
+    /// <summary>Its album's name and year stand over the songs in the queue and in Now Playing.</summary>
+    [Theory]
+    [InlineData("a1 a2 a3", "a1")]
+    [InlineData("a4? a1? a2 a3", "a2")]
+    [InlineData("a1? a2? a3?", null)]
+    public void AnAlbumIsKnownByASongThatIsRead(string songs, string? read) => Assert.Equal(read, QueueList.ReadSong(Songs(songs))?.Id);
+
     [Theory]
     [InlineData("a1 a2 a3", "a4? a1 a2 a3", "[Album a] +a4 a1 a2 a3")]
     [InlineData("a4? a1 a2 a3", "a4 a1 a2 a3", "[Album a] +a4 a1 a2 a3")]

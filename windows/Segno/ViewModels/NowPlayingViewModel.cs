@@ -142,8 +142,8 @@ public sealed class NowPlayingViewModel : ViewModelBase
                 _runAlbumId = queue[index].AlbumId;
                 _runStart = (int)part.Start;
                 _runBlock = queue.Skip(_runStart).Take((int)part.Count).ToList();
-                RunTitle = _runBlock[0].Song?.AlbumName ?? "";
-                RunFacts = Formatting.Facts(KindOf(_runAlbumId!), Facts(_runBlock, _runBlock[0].Song?.Year));
+                RunTitle = QueueList.ReadSong(_runBlock)?.AlbumName ?? "";
+                RunFacts = FactsOfAlbum(KindOf(_runAlbumId!));
                 fresh.AddRange(QueueList.Build(queue, [part]).Skip(1));
             }
             else
@@ -186,7 +186,7 @@ public sealed class NowPlayingViewModel : ViewModelBase
             var kind = Formatting.SpecialReleaseKind((await _services.Core.Album(albumId)).Album.ReleaseTypes);
             _kinds[albumId] = kind;
             if (_runAlbumId != albumId || _runBlock.Count == 0) return;
-            RunFacts = Formatting.Facts(kind, Facts(_runBlock, _runBlock[0].Song?.Year));
+            RunFacts = FactsOfAlbum(kind);
         }
         catch (ReadException)
         {
@@ -211,6 +211,8 @@ public sealed class NowPlayingViewModel : ViewModelBase
         var left = queue.Skip(index).Take(end - index).Sum(entry => entry.DurationMs);
         RunPlace = Formatting.Facts($"song {index - start + 1} of {end - start}", $"{Formatting.Collection(left)} left");
     }
+
+    private string FactsOfAlbum(string? kind) => Formatting.Facts(kind, Facts(_runBlock, QueueList.ReadSong(_runBlock)?.Year));
 
     /// <summary>"1998 · 12 songs · 30m".</summary>
     private static string Facts(IReadOnlyList<QueueEntry> entries, int? year) => Formatting.Facts(

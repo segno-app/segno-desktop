@@ -39,8 +39,7 @@ public abstract class QueueHeader(IReadOnlyList<QueueEntry> entries) : QueueRow(
 /// <summary>A block of 3+ songs of one album in a row: 44 cover, album, "artist · 2021 · 42m".</summary>
 public sealed class QueueAlbumHeader(IReadOnlyList<QueueEntry> entries) : QueueHeader(entries)
 {
-    /// <summary>One that is read: a song that just came in at the top may not be yet.</summary>
-    private Song? Read => Entries.Select(entry => entry.Song).FirstOrDefault(song => song is not null);
+    private Song? Read => QueueList.ReadSong(Entries);
 
     public string Album => Read?.AlbumName ?? "";
     public override string ToString() => $"Album {Album}";
@@ -115,6 +114,10 @@ public static class QueueList
     public static Part[] PartsOf(IReadOnlyList<QueueEntry> queue) =>
         SegnoClientFfiMethods.QueueParts(queue.Select(entry => entry.AlbumId).ToArray());
 
+    /// <summary>The first of an album's songs that is read, for what they have in common: one that just came in at the top may
+    /// not be read yet.</summary>
+    public static Song? ReadSong(IEnumerable<QueueEntry> album) => album.Select(entry => entry.Song).FirstOrDefault(song => song is not null);
+
     /// <summary>The rows for the whole queue: blocks, disc headers, songs.</summary>
     public static List<QueueRow> Build(IReadOnlyList<QueueEntry> queue) => Build(queue, PartsOf(queue));
 
@@ -132,7 +135,7 @@ public static class QueueList
                 // Only where the songs of each disc stand together: shuffled, a disc would have several.
                 var discs = numbers.Distinct().Count() is > 1 and var count
                     && numbers.Zip(numbers.Skip(1)).Count(pair => pair.First != pair.Second) == count - 1;
-                var artist = block.Select(entry => entry.Song?.AlbumArtistName).FirstOrDefault(name => name is not null);
+                var artist = ReadSong(block)?.AlbumArtistName;
                 var k = 0;
                 while (k < block.Count)
                 {
@@ -156,7 +159,7 @@ public static class QueueList
     /// the first song that is read.</summary>
     private static List<int> DiscsOf(IReadOnlyList<QueueEntry> block)
     {
-        var disc = (int)(block.Select(entry => entry.Song).FirstOrDefault(song => song is not null)?.Disc ?? 1);
+        var disc = (int)(ReadSong(block)?.Disc ?? 1);
         return block.Select(entry => disc = entry.Song is { } song ? (int)(song.Disc ?? 1) : disc).ToList();
     }
 
