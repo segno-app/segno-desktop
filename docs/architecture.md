@@ -439,8 +439,9 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
   server (`server.id`) and account, and keeps at most 500 plays of the last 14 days (§9.2). An upload that fails is
   tried again by itself while online, first after 2 s, then after twice the time, at most 10 minutes. When Segno itself
   rejects an upload (`invalid_request`, `payload_too_large`), smaller ones find the play it is about, and a play rejected
-  three times by itself is given up; an outage never counts as a rejection. An unreadable file is
-  set aside, and an unreadable play in the outbox costs only itself. The token is never in a file.
+  three times by itself is given up; an outage never counts as a rejection. A file that another program holds on
+  Windows is tried again for a third of a second at most. A file that could not be read is set aside before the next one
+  is written, and an unreadable play in the outbox costs only itself. The token is never in a file.
 
 ## 8. The border between core and app
 

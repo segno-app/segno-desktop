@@ -124,8 +124,8 @@ var
   Tries: Integer;
 begin
   if CurUninstallStep <> usPostUninstall then Exit;
-  SuppressibleMsgBox('Segno is removed. Its settings and the sign-in at Segno stay on this computer for the next install. '
-    + 'To end the sign-in, remove this computer from the devices in Segno.', mbInformation, MB_OK, IDOK);
+  SuppressibleMsgBox('Segno is removed. Its settings and the sign-in at Segno stay on this PC for the next install. '
+    + 'To end the sign-in, remove this PC from the devices in Segno.', mbInformation, MB_OK, IDOK);
   Dir := ExpandConstant('{app}');
   Tries := 0;
   while DirExists(Dir) and (Tries < 20) do

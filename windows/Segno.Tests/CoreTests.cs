@@ -220,6 +220,74 @@ public sealed class CoreTests
         Assert.Equal(width, QueueColumnWidth.For(chosen, window));
 }
 
+public sealed class KeptFileTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("segno-kept-").FullName;
+
+    private string FilePath => Path.Combine(_folder, "ui.json");
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_folder, recursive: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // It is in the folder for temporary files.
+        }
+    }
+
+    /// <summary>As a virus scanner holds it: nobody else may open or replace it.</summary>
+    private FileStream Hold() => new(FilePath, FileMode.Open, FileAccess.Read, FileShare.None);
+
+    private void WhileHeldForAMoment(Action step)
+    {
+        var held = Hold();
+        var moment = new Thread(() =>
+        {
+            Thread.Sleep(60);
+            held.Dispose();
+        });
+        moment.Start();
+        step();
+        moment.Join();
+    }
+
+    [Fact]
+    public void AFileInUseForAMomentIsReadAndWritten()
+    {
+        File.WriteAllText(FilePath, "old");
+        var file = new KeptFile(FilePath);
+        WhileHeldForAMoment(() => Assert.Equal("old", file.Read(text => text)));
+        WhileHeldForAMoment(() => file.Write("new"));
+        Assert.Equal("new", File.ReadAllText(FilePath));
+    }
+
+    [Fact]
+    public void WhatCouldNotBeReadIsSetAsideNotWrittenOver()
+    {
+        File.WriteAllText(FilePath, "old");
+        var file = new KeptFile(FilePath);
+        using (Hold())
+        {
+            Assert.Null(file.Read(text => text));
+            Assert.NotNull(Record.Exception(() => file.Write("new")));
+        }
+        Assert.Equal("old", File.ReadAllText(FilePath));
+        file.Write("new");
+        file.Write("newer");
+        Assert.Equal("newer", File.ReadAllText(FilePath));
+        Assert.Equal("old", File.ReadAllText(FilePath + ".bad"));
+
+        var unclear = new KeptFile(FilePath);
+        Assert.Null(unclear.Read<string>(_ => throw new FormatException()));
+        unclear.Write("newest");
+        Assert.Equal("newer", File.ReadAllText(FilePath + ".bad-2"));
+        Assert.Equal("old", File.ReadAllText(FilePath + ".bad"));
+    }
+}
+
 public sealed class ListMergeTests
 {
     private sealed record Row(string Song, string Mark);

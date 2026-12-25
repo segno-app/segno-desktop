@@ -11,19 +11,13 @@ internal static class WindowPlacement
     internal sealed record Stored(int X, int Y, int Width, int Height, bool Maximized);
 
     /// <summary>Read by <see cref="StartWindow"/> as well.</summary>
-    internal static string FilePath => Path.Combine(AppPaths.DataDirectory, "window-winui.json");
+    internal static string FilePath { get; } = Path.Combine(AppPaths.DataDirectory, "window-winui.json");
+
+    private static readonly KeptFile Kept = new(FilePath);
 
     public static void Restore(AppWindow window, SizeInt32 minimum)
     {
-        Stored? stored;
-        try
-        {
-            stored = File.Exists(FilePath) ? JsonSerializer.Deserialize(File.ReadAllText(FilePath), Services.StoredJson.Default.Stored) : null;
-        }
-        catch (Exception e) when (e is IOException or JsonException)
-        {
-            stored = null;
-        }
+        var stored = Kept.Read(text => JsonSerializer.Deserialize(text, Services.StoredJson.Default.Stored));
         if (stored is null || stored.Width < minimum.Width || stored.Height < minimum.Height)
         {
             if (StartWindow.Bounds is var (x, y, width, height)) window.MoveAndResize(new RectInt32(x, y, width, height));
@@ -45,8 +39,7 @@ internal static class WindowPlacement
         var stored = new Stored(window.Position.X, window.Position.Y, window.Size.Width, window.Size.Height, maximized);
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDirectory);
-            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(stored, Services.StoredJson.Default.Stored));
+            Kept.Write(JsonSerializer.Serialize(stored, Services.StoredJson.Default.Stored));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

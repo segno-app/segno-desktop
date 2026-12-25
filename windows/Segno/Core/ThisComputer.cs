@@ -18,11 +18,18 @@ public static class ThisComputer
     /// <summary>Made once per installation and kept across updates.</summary>
     private static string InstallId()
     {
-        var path = Path.Combine(AppPaths.DataDirectory, "install-id");
-        if (File.Exists(path) && Guid.TryParse(File.ReadAllText(path).Trim(), out var stored)) return stored.ToString();
-        Directory.CreateDirectory(AppPaths.DataDirectory);
+        var file = new KeptFile(Path.Combine(AppPaths.DataDirectory, "install-id"));
+        if (file.Read(text => Guid.Parse(text.Trim()).ToString()) is { } stored) return stored;
         var made = Guid.NewGuid().ToString();
-        AtomicFile.WriteAllText(path, made);
+        try
+        {
+            file.Write(made);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // For this run only.
+            Log.Failed("keeping the install id", error);
+        }
         return made;
     }
 
