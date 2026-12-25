@@ -28,29 +28,41 @@ public sealed class CoreTests
             }
     }
 
-    [Fact]
-    public void ASkipWaitsForAnotherAlbumOnly()
+    /// <summary>The core as far as <see cref="Music"/> presses it.</summary>
+    public class PressedCore : System.Reflection.DispatchProxy
     {
-        static Queue At(uint index, string id = "q", params string?[] albums) =>
-            new(id, "", [.. albums.Select((_, song) => $"song {song}")], albums, index, QueueState.Playing, false, false, Repeat.Off, "dj", null, null, null);
-        static bool WaitsAfter(Queue before, Queue? after)
-        {
-            var wait = new SkipWait();
-            wait.Start(before);
-            wait.Follow(after);
-            return wait.IsOn;
-        }
+        public readonly List<Press> Presses = [];
 
-        var first = At(0, albums: ["a", "a", "b"]);
-        Assert.True(WaitsAfter(first, At(1, albums: ["a", "a", "b"])));
-        Assert.True(WaitsAfter(first, At(0, albums: ["a", "a", "b", "c"])));
-        Assert.True(WaitsAfter(first, At(1, albums: ["x", "a", "a", "b"])));
-        Assert.False(WaitsAfter(first, At(2, albums: ["a", "a", "b"])));
-        Assert.False(WaitsAfter(first, At(0, "another", "a", "a")));
-        Assert.False(WaitsAfter(first, null));
-        // Without an album it is the song that counts.
-        Assert.True(WaitsAfter(At(0, albums: [null, null]), At(0, albums: [null, null, "b"])));
-        Assert.False(WaitsAfter(At(0, albums: [null, null]), At(1, albums: [null, null])));
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            Assert.Equal(nameof(ISegnoCore.Press), method?.Name);
+            Presses.Add((Press)args![0]!);
+            return (ulong)Presses.Count;
+        }
+    }
+
+    [Theory]
+    [InlineData(Outcome.Done)]
+    [InlineData(Outcome.GivenUp)]
+    [InlineData(Outcome.Failed)]
+    public void OnlyItsOwnResultEndsASkip(Outcome outcome)
+    {
+        var core = System.Reflection.DispatchProxy.Create<ISegnoCore, PressedCore>();
+        var music = new Music(core, "here");
+        music.Press(new Press.Next());
+        music.SkipAlbum();
+        Assert.True(music.Skips);
+        music.SkipAlbum();
+        music.Dislike("album");
+        Assert.Equal([new Press.Next(), new Press.SkipAlbum()], ((PressedCore)(object)core).Presses);
+
+        music.Take(new Update.Notice(new Notice.QueueChanged()));
+        music.Take(new Update.Pressed(1, Outcome.Failed));
+        Assert.True(music.Skips);
+        music.Take(new Update.Pressed(2, outcome));
+        Assert.False(music.Skips);
+        music.Dislike("album");
+        Assert.True(music.Skips);
     }
 
     [Fact]

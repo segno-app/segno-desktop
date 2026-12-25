@@ -25,17 +25,16 @@ public sealed record NowSong(int? Index, string SongId, string Title, string Art
 
 /// <summary>What the live queue is, as the core said last, and what the user can do with it. On the UI thread only.
 /// It has no rules of its own: they are the core's.</summary>
-public sealed class Music(SegnoCore core, string ownDevice)
+public sealed class Music(ISegnoCore core, string ownDevice)
 {
     private readonly Dictionary<string, int> _ratings = [];
     private Dictionary<string, Song> _songs = [];
     /// <summary>The songs of the queue that are gone from the library.</summary>
     private HashSet<string> _missing = [];
 
-    public SegnoCore Core => core;
     public string OwnDevice => ownDevice;
 
-    /// <summary>The queue, its song or state, the devices, or the DJs' names.</summary>
+    /// <summary>The queue, its song or state, the devices, the DJs' names, or whether an album is being skipped.</summary>
     public event Action? Changed;
 
     /// <summary>The stars of this album, or of any when it is null.</summary>
@@ -106,6 +105,11 @@ public sealed class Music(SegnoCore core, string ownDevice)
             case Update.Versions versions:
                 Versions = versions.VersionsValue;
                 VersionsChanged?.Invoke();
+                break;
+            case Update.Pressed pressed:
+                if (pressed.Id != _skip) break;
+                _skip = null;
+                Changed?.Invoke();
                 break;
             case Update.Notice notice:
                 Said?.Invoke(notice.NoticeValue);
@@ -234,7 +238,25 @@ public sealed class Music(SegnoCore core, string ownDevice)
 
     // ---- Presses ----
 
+    /// <summary>Nobody has to wait for it: the core says what went wrong, and the live view shows the rest.</summary>
     public void Press(Press press) => core.Press(press);
+
+    private ulong? _skip;
+
+    /// <summary>From Skip Album or Dislike until the core has said what became of it. A second press meanwhile would skip the
+    /// next album too (REQ-QUE-07).</summary>
+    public bool Skips => _skip is not null;
+
+    public void SkipAlbum() => Skip(new Press.SkipAlbum());
+
+    public void Dislike(string albumId) => Skip(new Press.Dislike(albumId));
+
+    private void Skip(Press press)
+    {
+        if (Skips) return;
+        _skip = core.Press(press);
+        Changed?.Invoke();
+    }
 
     /// <summary>Pause while it plays, Play otherwise: the one button for both.</summary>
     public void PlayOrPause() => Press(Plays ? new Press.Pause() : new Press.Play());

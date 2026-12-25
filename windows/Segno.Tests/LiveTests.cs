@@ -35,13 +35,17 @@ public sealed class LiveTests
             var said = new List<string>();
             music.Said += notice => said.Add(Words.Of(notice));
 
+            var results = new Dictionary<ulong, (Outcome Outcome, int Said, List<string> Shown)>();
+
             void Until(string what, Func<bool> holds)
             {
                 var end = DateTime.UtcNow.AddSeconds(15);
                 while (!holds())
                 {
                     Assert.True(DateTime.UtcNow < end, $"{what}: now {music.Now?.Index}, runs {music.Runs}, {music.PositionMs} ms, notices: {string.Join(", ", said)}");
-                    if (updates.Waiting.TryTake(out var update, 200)) music.Take(update);
+                    if (!updates.Waiting.TryTake(out var update, 200)) continue;
+                    music.Take(update);
+                    if (update is Update.Pressed pressed) results.Add(pressed.Id, (pressed.Outcome, said.Count, Shown()));
                 }
             }
 
@@ -69,6 +73,22 @@ public sealed class LiveTests
             wanted.RemoveAt(wanted.Count - 1);
             wanted.RemoveAt(2);
             Until("both are gone", () => Shown().SequenceEqual(wanted));
+
+            // Three edits at once, and the second one names a song that is not there. Only that one fails.
+            var moves = core.Press(new Press.Move([0], [wanted[0]], 2));
+            var fails = core.Press(new Press.Remove([1], ["so_none"]));
+            var removes = core.Press(new Press.Remove([(uint)wanted.Count - 1], [wanted[^1]]));
+            List<string> moved = [.. wanted[1..3], wanted[0], .. wanted[3..]];
+            wanted = moved[..^1];
+            Assert.Empty(said);
+            Until("each has its result", () => results.ContainsKey(moves) && results.ContainsKey(fails) && results.ContainsKey(removes));
+            Assert.Equal((Outcome.Done, Outcome.Failed, Outcome.Done), (results[moves].Outcome, results[fails].Outcome, results[removes].Outcome));
+            // The change is shown and the notice given before the result comes.
+            Assert.Equal(moved, results[moves].Shown);
+            Assert.Equal(1, results[fails].Said);
+            Assert.Equal(wanted, results[removes].Shown);
+            Assert.Equal(wanted, Shown());
+            Assert.Equal([Words.Of(new Notice.QueueChanged())], said);
 
             music.Press(new Press.Jump(3, wanted[3]));
             Until("the song plays", () => music.Now is { Index: 3 } now && now.SongId == wanted[3] && music.Runs);

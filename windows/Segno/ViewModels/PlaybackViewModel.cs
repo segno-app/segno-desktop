@@ -35,9 +35,6 @@ public sealed class PlaybackViewModel : ViewModelBase
     /// <summary>What the last dislike was about: Segno's yes names only the album.</summary>
     private Disliked? _disliking;
 
-    private readonly SkipWait _skip = new();
-    private int _skips;
-
     public PlaybackViewModel(AppServices services)
     {
         _services = services;
@@ -46,8 +43,6 @@ public sealed class PlaybackViewModel : ViewModelBase
         Music.VolumeChanged += RaiseVolume;
         Music.Said += notice =>
         {
-            // Skipped, NotRated and NotAdded are no answer to a press of the player.
-            if (notice is not (Notice.Disliked or Notice.Skipped or Notice.NotRated or Notice.NotAdded)) EndSkip();
             if (notice is not Notice.Disliked taken) Say(Words.Of(notice));
             else if (_disliking is { } what && what.AlbumId == taken.AlbumId) ShowToast(what, undone: false);
         };
@@ -56,7 +51,7 @@ public sealed class PlaybackViewModel : ViewModelBase
         Next = new RelayCommand(() => Music.Press(new Press.Next()), () => Music.CanGoNext);
         Previous = new RelayCommand(() => Music.Press(new Press.Previous()), () => Music.CanGoBack);
         ToggleMute = new RelayCommand(() => SetVolume(Music.Volume, !Music.Muted));
-        SkipAlbum = new RelayCommand(() => PressSkip(new Press.SkipAlbum()), () => CanSkip && HasEntry);
+        SkipAlbum = new RelayCommand(Music.SkipAlbum, () => CanSkip && HasEntry);
         Dislike = new RelayCommand(DislikeAlbum, () => CanSkip && AlbumId is not null);
         UndoDislike = new RelayCommand(() => _ = UndoAsync());
         Refresh();
@@ -164,36 +159,10 @@ public sealed class PlaybackViewModel : ViewModelBase
     {
         if (Music.Queue?.Station is not { } station || Entry is not { AlbumId: { } album } now) return;
         _disliking = new Disliked(station, StationName ?? "this DJ", album, now.AlbumName);
-        PressSkip(new Press.Dislike(album));
+        Music.Dislike(album);
     }
 
-    private bool CanSkip => IsStation && !_skip.IsOn;
-
-    private void PressSkip(Press press)
-    {
-        if (Music.Queue is not { } queue) return;
-        _skip.Start(queue);
-        var presses = ++_skips;
-        RaiseSkip();
-        // A press that never gets an answer must not wait for ever.
-        DispatcherTimer.RunOnce(() =>
-        {
-            if (_skips == presses) EndSkip();
-        }, SkipWait.Longest);
-        Music.Press(press);
-    }
-
-    private void EndSkip()
-    {
-        _skip.End();
-        RaiseSkip();
-    }
-
-    private void RaiseSkip()
-    {
-        SkipAlbum.RaiseCanExecuteChanged();
-        Dislike.RaiseCanExecuteChanged();
-    }
+    private bool CanSkip => IsStation && !Music.Skips;
 
     private async Task UndoAsync()
     {
@@ -328,7 +297,6 @@ public sealed class PlaybackViewModel : ViewModelBase
     private void Refresh()
     {
         if (Music.MovingTo is null) IsElsewhere = IsFollowing;
-        _skip.Follow(Music.Queue);
         foreach (var name in RefreshedNames) Raise(name);
         RaiseTime();
         foreach (var command in new[] { TogglePlay, Next, Previous, SkipAlbum, Dislike }) command.RaiseCanExecuteChanged();
