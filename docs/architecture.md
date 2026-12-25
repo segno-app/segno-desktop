@@ -368,6 +368,36 @@ write is made from the difference.
   (`new`, a load, a switch, sleep, sign-out) says nothing. Other presses do not wait for additions.
 - Shown state is always Segno's. A press only adds a "waiting" mark to its control.
 
+### 5.1 What becomes of a press
+
+`Client::press` gives each press a number, a `PressId`, and exactly one `Update::Pressed` with it says what became of it
+(REQ-CON-14). An app that shows a press before Segno has it drops its own picture then. It needs no clock for that.
+
+| Outcome | When |
+|---|---|
+| `Done` | The live view shows it |
+| `GivenUp` | Nobody waits for it any more: a newer press replaced it, the queue it was for is gone, a Pause came first, the computer slept, the user signed out. Segno may have carried it out all the same |
+| `Failed` | A notice in the same step says why |
+
+Segno's answer decides what `Done` waits for, not the kind of press:
+
+| Answer | `Done` |
+|---|---|
+| `applied` | The view has the queue of the answer, in that version or a newer one |
+| `play_here` | The same, and the start still goes on here. One that ends before is `Failed` when a notice said why, else `GivenUp` |
+| `sent` | `command.done`. The view of the change comes before it (§7.9.9), so only a new connection still waits for its first one |
+
+- What this computer carries out itself while it plays or starts is `Done` at once: Pause, Next, Previous, a seek and a
+  jump. One that waits for the start or for the queue has no result of its own yet.
+- A view that has not come 10 s after that is not waited for any longer: Segno did carry the press out.
+- The id goes with the press from one place to the next: `Held` and `Adding`, the lane's `Entry`, `Answered`. An edit made
+  again for a new list keeps it, and so does the Play that follows a jump in a paused queue. Presses that the core adds
+  itself have none.
+- Outcomes are the last effects of a step, after its `ShowLive` and its notices.
+- The driver keeps the ids that are open. When the machine fails they all get `GivenUp`. After each step it also looks for
+  an id that the machine no longer knows. That would be a mistake: it is logged, and gets `GivenUp` too. The random runs
+  check that it never happens.
+
 ## 6. The player
 
 ```rust
@@ -466,13 +496,13 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
 
 ```rust
 let (client, updates) = Client::start(http, account, clock, |tell| player);
-client.press(Press::Next);                  // never blocks, any thread
+let id = client.press(Press::Next);         // never blocks; `Update::Pressed` has the same id
 let page = client.library().album(id).await; // reads for pages; dropped, they end
 updates.next().await                        // the next Update
 ```
 
 - **Out**: `Connection`, `Versions`, `Live` (queue, song, place, devices, modes), `Colour`,
-  `Songs`, `Rated`, `Volume`, `ReadPageAgain`, `Notice`. A large part is shared, not copied, and an `Update`
+  `Songs`, `Rated`, `Volume`, `ReadPageAgain`, `Notice`, `Pressed`. A large part is shared, not copied, and an `Update`
   carries only the parts that changed.
 - **In**: `Press`, one entry per thing a user can do with the live queue, and a call each for stars, volume and colour.
 - Everything that crosses is a plain struct or enum of numbers, text and lists. No type of tokio, the network library or

@@ -3,7 +3,11 @@
 use std::{
     hash::{BuildHasher, RandomState},
     path::PathBuf,
-    sync::{Arc, mpsc as blocking},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc as blocking,
+    },
     thread,
     time::Duration,
 };
@@ -20,7 +24,7 @@ use crate::{
     machine::{
         Facts, Steady,
         holder::Here,
-        lane::{Notice, Press},
+        lane::{Notice, Outcome, Press, PressId},
         link::Connection,
         live::Anchor,
     },
@@ -40,6 +44,12 @@ pub enum Update {
         facts: Facts,
     },
     Notice(Notice),
+    /// What became of a press. Each gets exactly one as long as the core runs, after the `Live` or the `Notice` that
+    /// belongs to it. The app then drops its own picture of the press and shows the live view.
+    Pressed {
+        id: PressId,
+        outcome: Outcome,
+    },
     /// Whether this app and Segno fit together (REQ-SES-09). It comes when that changes; until the first one they fit.
     /// For `Why::WrongVersion` it comes before the `Connection`.
     Versions(Versions),
@@ -87,6 +97,7 @@ pub struct Client {
     inputs: mpsc::UnboundedSender<Input>,
     clock: Arc<dyn Clock>,
     library: Library,
+    presses: AtomicU64,
 }
 
 /// The core's updates, in order.
@@ -128,12 +139,15 @@ impl Client {
         let library = Library::new(http.separate(), covers, runtime.handle().clone(), inputs.clone());
         let driver = driver::run(library.clone(), account, clock.clone(), seed, player, receiver, sender);
         thread::Builder::new().name("segno-client".into()).spawn(move || runtime.block_on(driver))?;
-        Ok((Self { inputs, clock, library }, Updates(updates)))
+        Ok((Self { inputs, clock, library, presses: AtomicU64::new(0) }, Updates(updates)))
     }
 
-    /// Never blocks. What came of it shows in the live view or as a notice.
-    pub fn press(&self, press: Press) {
-        let _ = self.inputs.send(Input::Press(press));
+    /// Never blocks. `Update::Pressed` says what became of it. Call this on the thread that takes the updates: on another
+    /// one that update can be there before the app knows the id.
+    pub fn press(&self, press: Press) -> PressId {
+        let id = PressId(self.presses.fetch_add(1, Ordering::Relaxed) + 1);
+        let _ = self.inputs.send(Input::Press(id, press));
+        id
     }
 
     /// What pages read.

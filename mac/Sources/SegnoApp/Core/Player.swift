@@ -287,21 +287,21 @@ extension Music {
     if showsPause { pause() } else { play() }
   }
 
-  func next() { core.press(press: .next) }
+  func next() { core.press(.next) }
 
-  func previous() { core.press(press: .previous) }
+  func previous() { core.press(.previous) }
 
-  func toggleShuffle() { core.press(press: .shuffle(on: !shuffles)) }
+  func toggleShuffle() { core.press(.shuffle(on: !shuffles)) }
 
   /// Off, the queue, the song, and off again.
   func nextRepeat() { setRepeat(repeats == .off ? .all : repeats == .all ? .one : .off) }
 
-  func setRepeat(_ mode: Repeat) { core.press(press: .repeat(mode: mode)) }
+  func setRepeat(_ mode: Repeat) { core.press(.repeat(mode: mode)) }
 
   func seek(to positionMs: UInt64) {
     guard canSeek else { return }
     position.ask(positionMs)
-    core.press(press: .seek(positionMs: positionMs))
+    core.press(.seek(positionMs: positionMs))
   }
 
   /// One press for a whole drag, and none when another song has begun meanwhile.
@@ -318,7 +318,7 @@ extension Music {
   }
 
   /// The music goes on there at the same place (REQ-CON-08).
-  func move(to device: Device) { core.press(press: .transfer(deviceId: device.id)) }
+  func move(to device: Device) { core.press(.transfer(deviceId: device.id)) }
 
   /// A level that is set is heard.
   func setVolume(_ level: Double, isMuted: Bool = false) {
@@ -338,7 +338,7 @@ extension Music {
     guard canSkipAlbum else { return }
     player.skipsFrom = live?.queue.flatMap(SkipPlace.init)
     waitForAnswer()
-    core.press(press: .skipAlbum)
+    core.press(.skipAlbum)
   }
 
   /// A DJ goes on where it was, or starts. The one that plays plays on, and with nothing queued it starts again.
@@ -375,7 +375,7 @@ extension Music {
     player.dislikes = Dislike(
       stationID: station, stationName: stationName(station) ?? "this DJ", albumID: albumID, albumName: now.albumName)
     waitForAnswer()
-    core.press(press: .dislike(albumId: albumID))
+    core.press(.dislike(albumId: albumID))
   }
 
   /// Segno took it. From now on it can be undone.

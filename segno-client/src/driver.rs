@@ -1,6 +1,7 @@
 //! Runs the machine: brings it the events of clock, network and app, and carries out its effects in order.
 
 use std::{
+    collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc as blocking},
     time::Duration,
@@ -25,7 +26,7 @@ use crate::{
     machine::{
         Effect, Event, Frame, Machine, News, ReadId, Steady,
         holder::{CallId, Cue, ReadFailure, Sound, WriteFailure},
-        lane::{AddFailure, Failure, Notice, Press, QueueList},
+        lane::{AddFailure, Failure, Notice, Outcome, Press, PressId, QueueList},
         link::{Connection, Why},
         plays::{UnseenPlay, Verdict},
     },
@@ -53,7 +54,7 @@ const MOST_RESTARTS: u32 = 3;
 pub enum Input {
     Connect,
     Woke,
-    Press(Press),
+    Press(PressId, Press),
     Player(player::Event),
     Volume {
         level: f64,
@@ -70,8 +71,6 @@ pub enum Input {
     /// The senders are told when everything is done.
     Sleep(blocking::Sender<()>),
     Quit(blocking::Sender<()>),
-    #[cfg(test)]
-    Mistake,
 }
 
 /// What a request brought.
@@ -163,6 +162,8 @@ struct Driver {
     sleeper: Option<blocking::Sender<()>>,
     clock: Arc<dyn Clock>,
     machine: Machine,
+    /// The presses without an outcome.
+    open: BTreeSet<PressId>,
     updates: mpsc::UnboundedSender<Update>,
     push: Option<Push>,
     wake_at: Option<Steady>,
@@ -203,6 +204,7 @@ pub async fn run(
         sleeper: None,
         clock: clock.clone(),
         machine: Machine::new(seed),
+        open: BTreeSet::new(),
         updates,
         push: None,
         wake_at: None,
@@ -228,7 +230,7 @@ pub async fn run(
             input = inputs.recv() => match input {
                 Some(Input::Connect) => driver.handle(Event::Connect),
                 Some(Input::Woke) => driver.handle(Event::Woke),
-                Some(Input::Press(press)) => driver.handle(Event::Press(press)),
+                Some(Input::Press(id, press)) => driver.handle(Event::Press(id, press)),
                 Some(Input::Player(event)) => driver.handle(Event::Player(event)),
                 Some(Input::Volume { level, muted }) => driver.volume(level, muted),
                 Some(Input::Showing(showing)) => {
@@ -249,8 +251,6 @@ pub async fn run(
                     let _ = done.send(());
                     return;
                 }
-                #[cfg(test)]
-                Some(Input::Mistake) => driver.handle(Event::Mistake),
                 None => return driver.quit(&mut answers).await,
             },
             incoming = next(&mut driver.push) => driver.incoming(incoming),
@@ -280,6 +280,10 @@ impl Driver {
         if late && !matches!(event, Event::Time | Event::Slept) {
             self.wake_at = None;
             self.handle(Event::Slept);
+        }
+        // Not before that sleep, which ends every press that waits.
+        if let Event::Press(id, _) = &event {
+            self.open.insert(*id);
         }
         let now = self.clock.steady();
         // A mistake in the machine must not end the app silently, nor leave music that nobody can stop (REQ-QLT-03).
@@ -377,12 +381,28 @@ impl Driver {
                 }
                 Effect::Sound(sound) => self.play(sound),
                 Effect::Play(verdict) => self.keep(verdict),
+                Effect::Pressed { id, outcome } => self.pressed(id, outcome),
+            }
+        }
+        if !self.open.is_empty() {
+            let known: BTreeSet<_> = self.machine.presses().collect();
+            for id in self.open.difference(&known).copied().collect::<Vec<_>>() {
+                tracing::warn!(id = id.0, "a press was lost");
+                self.pressed(id, Outcome::GivenUp);
             }
         }
         if self.machine.has_let_go()
             && let Some(sleeper) = self.sleeper.take()
         {
             let _ = sleeper.send(());
+        }
+    }
+
+    fn pressed(&mut self, id: PressId, outcome: Outcome) {
+        if self.open.remove(&id) {
+            self.publish(Update::Pressed { id, outcome });
+        } else {
+            tracing::warn!(id = id.0, ?outcome, "a second outcome");
         }
     }
 
@@ -396,6 +416,9 @@ impl Driver {
         self.outbox.nothing_plays();
         self.machine = Machine::new(self.seed.wrapping_add(self.restarts.into()));
         self.publish(Update::Notice(Notice::Internal));
+        for id in std::mem::take(&mut self.open) {
+            self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
+        }
         if self.restarts > MOST_RESTARTS {
             return vec![Effect::ShowConnection(Connection::Unreachable(Why::ServerError))];
         }
@@ -852,13 +875,19 @@ fn failure(error: Error) -> WriteFailure {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{
+        net::TcpListener,
+        sync::{
+            Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
 
     use super::*;
     use crate::{
-        clock::SystemClock,
         device::{Device, DeviceKind},
         files::test_folder,
+        machine::edit::{self, Edit},
     };
 
     /// Counts how often it was stopped.
@@ -889,47 +918,126 @@ mod tests {
         assert!(matches!(failure(Error::NotSegno), WriteFailure::NoAnswer));
     }
 
+    /// Its steady time is set by the test.
+    #[derive(Default)]
+    struct Still(AtomicU64);
+
+    impl Clock for Still {
+        fn steady(&self) -> Steady {
+            Steady(self.0.load(Ordering::Relaxed))
+        }
+
+        fn wall_ms(&self) -> u64 {
+            1_800_000_000_000 + self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    /// A driver whose Segno never answers, and how often its player was stopped.
+    struct Alone {
+        _segno: TcpListener,
+        clock: Arc<Still>,
+        inputs: mpsc::UnboundedSender<Input>,
+        updates: mpsc::UnboundedReceiver<Update>,
+        stops: Arc<Mutex<u32>>,
+    }
+
+    impl Alone {
+        fn start(name: &str) -> Self {
+            let device = Device {
+                install_id: "i".into(),
+                name: "PC".into(),
+                platform: "linux".into(),
+                model: None,
+                app: "segno-linux".into(),
+                app_name: "Segno".into(),
+                app_version: "0".into(),
+                kind: DeviceKind::Desktop,
+                player: true,
+            };
+            let segno = TcpListener::bind("127.0.0.1:0").unwrap();
+            let folder = test_folder(name);
+            let account = Account {
+                folder: folder.clone(),
+                cache: folder.join("cache"),
+                server_id: "s".into(),
+                user_id: "u".into(),
+            };
+            let (inputs, receiver) = mpsc::unbounded_channel();
+            let (sender, updates) = mpsc::unbounded_channel();
+            let http = Http::new(&segno.local_addr().unwrap().to_string(), &device).unwrap();
+            let runtime = tokio::runtime::Handle::current();
+            let library = Library::new(http, folder.join("covers"), runtime, inputs.clone());
+            let stops = Arc::new(Mutex::new(0));
+            let player: Box<dyn Player> = Box::new(Silent(stops.clone()));
+            let clock = Arc::new(Still::default());
+            tokio::spawn(run(library, account, clock.clone(), 1, Some(player), receiver, sender));
+            Self { _segno: segno, clock, inputs, updates, stops }
+        }
+
+        fn press(&self, id: u64, press: Press) {
+            assert!(self.inputs.send(Input::Press(PressId(id), press)).is_ok());
+        }
+
+        /// The outcomes from now on, until there are so many.
+        async fn outcomes(&mut self, count: usize) -> Vec<(u64, Outcome)> {
+            let mut outcomes = Vec::new();
+            while outcomes.len() < count {
+                if let Update::Pressed { id, outcome } = self.updates.recv().await.unwrap() {
+                    outcomes.push((id.0, outcome));
+                }
+            }
+            outcomes
+        }
+    }
+
+    fn mistake() -> Press {
+        Press::Jump { index: 0, song_id: "a mistake".into() }
+    }
+
     /// REQ-QLT-03.
     #[tokio::test]
     async fn a_mistake_in_the_machine_stops_the_music_and_not_the_app() {
-        let device = Device {
-            install_id: "i".into(),
-            name: "PC".into(),
-            platform: "linux".into(),
-            model: None,
-            app: "segno-linux".into(),
-            app_name: "Segno".into(),
-            app_version: "0".into(),
-            kind: DeviceKind::Desktop,
-            player: true,
-        };
-        let folder = test_folder("driver");
-        let account = Account {
-            folder: folder.clone(),
-            cache: folder.join("cache"),
-            server_id: "s".into(),
-            user_id: "u".into(),
-        };
-        let (inputs, receiver) = mpsc::unbounded_channel();
-        let (sender, mut updates) = mpsc::unbounded_channel();
-        let http = Http::new("127.0.0.1:1", &device).unwrap();
-        let runtime = tokio::runtime::Handle::current();
-        let library = Library::new(http, folder.join("covers"), runtime, inputs.clone());
-        let stops = Arc::new(Mutex::new(0));
-        let player: Box<dyn Player> = Box::new(Silent(stops.clone()));
-        let clock = Arc::new(SystemClock::default());
-        let driver = tokio::spawn(run(library, account, clock, 1, Some(player), receiver, sender));
-        for _ in 0..=MOST_RESTARTS {
-            inputs.send(Input::Mistake).unwrap();
+        let mut alone = Alone::start("driver");
+        for id in 0..=MOST_RESTARTS {
+            alone.press(id.into(), mistake());
         }
         let (done, _wait) = blocking::channel();
-        inputs.send(Input::Quit(done)).unwrap();
-        driver.await.unwrap();
+        assert!(alone.inputs.send(Input::Quit(done)).is_ok());
         let mut notices = 0;
-        while let Some(update) = updates.recv().await {
+        while let Some(update) = alone.updates.recv().await {
             notices += u32::from(matches!(update, Update::Notice(Notice::Internal)));
         }
         // One more stop at the end, from quitting.
-        assert_eq!((notices, *stops.lock().unwrap()), (MOST_RESTARTS + 1, MOST_RESTARTS + 2));
+        assert_eq!((notices, *alone.stops.lock().unwrap()), (MOST_RESTARTS + 1, MOST_RESTARTS + 2));
+    }
+
+    /// REQ-CON-14: the one that failed, and one that waited.
+    #[tokio::test]
+    async fn a_mistake_in_the_machine_ends_every_press() {
+        let mut alone = Alone::start("driver-presses");
+        alone.press(1, Press::Edit(Edit::Append(edit::Songs::Album("al".into()))));
+        alone.press(2, Press::Edit(Edit::Append(edit::Songs::Ids(vec!["so".into()]))));
+        alone.press(3, mistake());
+        let mut outcomes = alone.outcomes(3).await;
+        outcomes.sort_unstable_by_key(|(id, _)| *id);
+        assert_eq!(outcomes, [1, 2, 3].map(|id| (id, Outcome::GivenUp)));
+    }
+
+    /// The sleep ends what waited before it, not the press that shows that there was one.
+    #[tokio::test]
+    async fn the_first_press_after_a_sleep_is_not_ended_by_it() {
+        let mut alone = Alone::start("driver-sleep");
+        alone.press(1, Press::Next);
+        alone.press(2, Press::Next);
+        alone.press(3, Press::PauseHere);
+        assert_eq!(
+            alone.outcomes(1).await,
+            [(3, Outcome::Done)],
+            "the others are taken before the time jumps"
+        );
+        alone.clock.0.store(1_000_000, Ordering::Relaxed);
+        alone.press(4, Press::PauseHere);
+        let expected = [(1, Outcome::GivenUp), (2, Outcome::GivenUp), (4, Outcome::Done)];
+        assert_eq!(alone.outcomes(3).await, expected);
     }
 }

@@ -3,7 +3,7 @@
 
 use super::{Steady, edit::Edit};
 use crate::{
-    api::{CommandAnswer, Lease, Outcome, Queue, QueueState, Repeat},
+    api::{self, CommandAnswer, Lease, Queue, QueueState, Repeat},
     http::Code,
     player::Reason,
 };
@@ -12,6 +12,30 @@ use crate::{
 const PATIENCE_MS: u64 = 2_000;
 /// After this time a press has failed.
 const LONGEST_MS: u64 = 10_000;
+
+/// Names one press. The core counts from 1, so an app can use 0 for "none".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PressId(pub u64);
+
+/// What became of a press (REQ-CON-14). Each gets exactly one. The words are in the notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The live view shows it by now, but for the exceptions in architecture 5.1.
+    Done,
+    /// Nobody waits for it any more. Segno may have carried it out all the same: the live view tells what is true.
+    GivenUp,
+    /// Not carried out, or not known to be. A notice says why.
+    Failed,
+}
+
+/// What the live view has to show before a press that Segno has carried out is `Done`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Awaits {
+    /// This queue in this version, or a newer one.
+    Queue { id: String, version: u64 },
+    /// The device's result comes after the view of the change (§7.9.9), so only a new connection still owes one.
+    FirstView,
+}
 
 /// Something the user does that Segno carries out or passes on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,13 +219,41 @@ pub enum Effect {
         queue: Box<Queue>,
         wanted: bool,
         pressed: Steady,
+        of: Option<PressId>,
     },
     Notify(Notice),
+    /// Segno has carried it out.
+    Answered {
+        of: PressId,
+        awaits: Awaits,
+    },
+    Over {
+        of: PressId,
+        outcome: Outcome,
+    },
+}
+
+/// Nobody waits for a press that the core added itself.
+fn over(of: Option<PressId>, outcome: Outcome) -> Option<Effect> {
+    of.map(|of| Effect::Over { of, outcome })
+}
+
+/// A press of ours that Segno sent back to this computer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Back {
+    pub press: Press,
+    pub of: Option<PressId>,
+    /// This computer was paused after it, see `Lane::pause_only_here`.
+    pub not_here: bool,
+    /// A start that a pause ended does not come back.
+    pub is_wanted: bool,
 }
 
 #[derive(Debug)]
 struct Entry {
     id: String,
+    /// `None`: the core added it itself.
+    of: Option<PressId>,
     press: Press,
     /// The list that an edit was made for.
     seen: QueueList,
@@ -267,8 +319,11 @@ impl Lane {
     }
 
     /// Only what plays here was paused: a press without an answer may start music on other devices, but not here.
-    pub fn pause_only_here(&mut self, own_id: &str) {
-        self.entries.retain(|entry| entry.stage != Stage::Queued || !entry.press.starts_only_here(own_id));
+    pub fn pause_only_here(&mut self, own_id: &str) -> Vec<Effect> {
+        let is_over =
+            |entry: &mut Entry| entry.stage == Stage::Queued && entry.press.starts_only_here(own_id);
+        let gone = self.entries.extract_if(.., is_over);
+        let effects = gone.filter_map(|entry| over(entry.of, Outcome::GivenUp)).collect();
         for entry in &mut self.entries {
             // Also one that Segno sent on already: it can come back, see `take_back`.
             entry.not_here = true;
@@ -277,13 +332,24 @@ impl Lane {
                 (entry.unwanted, entry.repeated) = (true, true);
             }
         }
+        effects
     }
 
-    /// The same for the newest press, which had waited since before that pause.
-    pub fn newest_not_here(&mut self) {
+    /// Whose the newest press is, and whether it had waited since before such a pause.
+    pub fn newest_is(&mut self, of: Option<PressId>, not_here: bool) {
         if let Some(entry) = self.entries.last_mut() {
-            entry.not_here = true;
+            (entry.of, entry.not_here) = (of, not_here);
         }
+    }
+
+    /// The presses that are still on their way.
+    pub fn presses(&self) -> impl Iterator<Item = PressId> {
+        self.entries.iter().filter_map(|entry| entry.of)
+    }
+
+    /// The session is over. A lease that still comes is given back.
+    pub fn signed_out(&mut self) -> Vec<Effect> {
+        self.entries.drain(..).filter_map(|entry| over(entry.of, Outcome::GivenUp)).collect()
     }
 
     fn no_longer_wanted(&mut self, which: impl Fn(&Press) -> bool) {
@@ -296,11 +362,14 @@ impl Lane {
     /// became of the rest: that was long ago. A grant that comes all the same is ended.
     pub fn slept(&mut self, now: Steady) -> Vec<Effect> {
         self.no_longer_wanted(|_| true);
-        self.entries.retain(|entry| match entry.stage {
-            Stage::Queued => entry.press == Press::Pause,
-            Stage::Asked { at } | Stage::Sent { at, .. } => now.since(at) < LONGEST_MS,
-        });
-        self.go_on(now)
+        let is_over = |entry: &mut Entry| match entry.stage {
+            Stage::Queued => entry.press != Press::Pause,
+            Stage::Asked { at } | Stage::Sent { at, .. } => now.since(at) >= LONGEST_MS,
+        };
+        let gone = self.entries.extract_if(.., is_over);
+        let mut effects: Vec<_> = gone.filter_map(|entry| over(entry.of, Outcome::GivenUp)).collect();
+        effects.extend(self.go_on(now));
+        effects
     }
 
     /// A new queue is on its way.
@@ -330,12 +399,12 @@ impl Lane {
         self.entries.iter().any(|entry| !matches!(entry.stage, Stage::Sent { .. }))
     }
 
-    /// Ends a press of ours that Segno sent back to this computer. Its result says nothing any more. With it comes
-    /// whether this computer was paused after it, see `pause_only_here`. A start that a pause ended does not come back.
-    pub fn take_back(&mut self, id: &str) -> Option<(Press, bool)> {
+    /// Ends a press of ours that Segno sent back to this computer. Its result says nothing any more.
+    pub fn take_back(&mut self, id: &str) -> Option<Back> {
         let place = self.entries.iter().position(|entry| entry.id == id)?;
-        let Entry { press, not_here, unwanted, .. } = self.entries.remove(place);
-        (!unwanted || !press.can_start()).then_some((press, not_here))
+        let Entry { press, of, not_here, unwanted, .. } = self.entries.remove(place);
+        let is_wanted = !unwanted || !press.can_start();
+        Some(Back { press, of, not_here, is_wanted })
     }
 
     pub fn owns(&self, id: &str) -> bool {
@@ -347,13 +416,13 @@ impl Lane {
         let Some(place) = self.entries.iter().position(|entry| entry.id == id) else {
             // Too late for the press, but the lease is there all the same.
             if let Ok(CommandAnswer {
-                outcome: Outcome::PlayHere,
+                outcome: api::Outcome::PlayHere,
                 lease: Some(lease),
                 queue: Some(queue),
                 ..
             }) = answer
             {
-                effects.push(Effect::Granted { lease, queue, wanted: false, pressed: now });
+                effects.push(Effect::Granted { lease, queue, wanted: false, pressed: now, of: None });
             }
             return effects;
         };
@@ -369,13 +438,16 @@ impl Lane {
         let Stage::Asked { at } = entry.stage else { return effects };
         match answer {
             Ok(CommandAnswer {
-                outcome: Outcome::PlayHere, lease: Some(lease), queue: Some(queue), ..
+                outcome: api::Outcome::PlayHere,
+                lease: Some(lease),
+                queue: Some(queue),
+                ..
             }) => {
                 let entry = self.entries.remove(place);
                 let wanted = !entry.unwanted && !entry.not_here;
-                effects.push(Effect::Granted { lease, queue, wanted, pressed: at });
+                effects.push(Effect::Granted { lease, queue, wanted, pressed: at, of: entry.of });
             }
-            Ok(CommandAnswer { outcome: Outcome::Sent, target, .. }) => {
+            Ok(CommandAnswer { outcome: api::Outcome::Sent, target, .. }) => {
                 let device = target.and_then(|target| target.device_name).unwrap_or_default();
                 entry.stage = Stage::Sent { at, device };
                 let started_after_pause = entry.unwanted && entry.press != Press::Pause;
@@ -393,12 +465,15 @@ impl Lane {
             Ok(answer) => {
                 let entry = self.entries.remove(place);
                 // Segno only moves to the picked song. It leaves a paused queue paused (§7.9.5).
-                let silent = answer.queue.is_some_and(|queue| queue.state != QueueState::Playing);
+                let silent = answer.queue.as_ref().is_some_and(|queue| queue.state != QueueState::Playing);
                 if silent && !entry.unwanted && matches!(entry.press, Press::Jump { .. }) {
                     self.add(now, Press::Play);
-                    if entry.not_here {
-                        self.newest_not_here();
-                    }
+                    self.newest_is(entry.of, entry.not_here);
+                } else if let (Some(of), Some(queue)) = (entry.of, answer.queue) {
+                    let awaits = Awaits::Queue { id: queue.id.clone(), version: queue.version };
+                    effects.push(Effect::Answered { of, awaits });
+                } else {
+                    effects.extend(over(entry.of, Outcome::Done));
                 }
             }
             Err(Failure::NoAnswer) if !entry.repeated && newest => {
@@ -420,8 +495,9 @@ impl Lane {
                         effects.push(Effect::Call { id: entry.id.clone(), press: entry.press.clone() });
                     }
                     None => {
-                        self.entries.remove(place);
+                        let entry = self.entries.remove(place);
                         effects.push(Effect::Notify(Notice::QueueChanged));
+                        effects.extend(over(entry.of, Outcome::Failed));
                     }
                 }
             }
@@ -431,9 +507,8 @@ impl Lane {
                     Failure::NoAnswer => Notice::SegnoDidNotAnswer,
                     Failure::Refused(code) => Notice::Refused(code),
                 };
-                if !self.entries.remove(place).unwanted {
-                    effects.push(Effect::Notify(notice));
-                }
+                let entry = self.entries.remove(place);
+                effects.extend(failed(&entry, notice));
             }
         }
         effects.extend(self.go_on(now));
@@ -455,6 +530,7 @@ impl Lane {
                 }
                 None => {
                     effects.push(Effect::Notify(Notice::QueueChanged));
+                    effects.extend(over(entry.of, Outcome::Failed));
                     false
                 }
             }
@@ -467,7 +543,10 @@ impl Lane {
             let has_place = matches!(&entry.press, Press::Edit(edit) if edit.has_place());
             entry.stage == Stage::Queued && has_place && !entry.seen.is_of(queue_id)
         };
-        self.entries.extract_if(.., is_over).map(|_| Effect::Notify(Notice::QueueChanged)).collect()
+        let gone = self.entries.extract_if(.., is_over);
+        gone.flat_map(|entry| [Some(Effect::Notify(Notice::QueueChanged)), over(entry.of, Outcome::Failed)])
+            .flatten()
+            .collect()
     }
 
     /// `command.done` or `command.failed` with its reason. One that is not ours, or came too late, does nothing.
@@ -487,23 +566,25 @@ impl Lane {
     }
 
     pub fn time(&mut self, now: Steady, is_silent: bool) -> Vec<Effect> {
+        let is_over = |entry: &mut Entry| match entry.stage {
+            // Music has to stop, however late. Nobody wants the rest any more.
+            Stage::Queued => entry.press != Press::Pause && now.since(entry.made) >= LONGEST_MS,
+            Stage::Asked { at } | Stage::Sent { at, .. } => now.since(at) >= LONGEST_MS,
+        };
         let mut effects = Vec::new();
-        self.entries.retain(|entry| {
-            let (at, notice) = match &entry.stage {
-                // Music has to stop, however late. Nobody wants the rest any more.
-                Stage::Queued if entry.press == Press::Pause => return true,
-                Stage::Queued => (&entry.made, Notice::SegnoDidNotAnswer),
-                Stage::Asked { at } => (at, Notice::SegnoDidNotAnswer),
-                Stage::Sent { at, device } => (at, Notice::DidNotRespond { device: device.clone() }),
-            };
-            let over = now.since(*at) >= LONGEST_MS;
-            let notice = Effect::Notify(notice);
-            let is_done = is_silent && entry.press == Press::Pause;
-            if over && !entry.unwanted && !is_done && !effects.contains(&notice) {
-                effects.push(notice);
+        for entry in self.entries.extract_if(.., is_over) {
+            if is_silent && !entry.unwanted && entry.press == Press::Pause {
+                effects.extend(over(entry.of, Outcome::Done));
+                continue;
             }
-            !over
-        });
+            let notice = match &entry.stage {
+                Stage::Sent { device, .. } => Notice::DidNotRespond { device: device.clone() },
+                Stage::Queued | Stage::Asked { .. } => Notice::SegnoDidNotAnswer,
+            };
+            // One line is enough for several.
+            let news = failed(&entry, notice).into_iter().filter(|effect| !effects.contains(effect));
+            effects.extend(news.collect::<Vec<_>>());
+        }
         effects.extend(self.go_on(now));
         effects
     }
@@ -533,6 +614,7 @@ impl Lane {
         let id = self.new_id();
         self.entries.push(Entry {
             id,
+            of: None,
             press,
             seen: QueueList::default(),
             made: now,
@@ -568,20 +650,34 @@ impl Lane {
 
     fn finish(&mut self, place: usize, result: Result<(), String>, effects: &mut Vec<Effect>) {
         let entry = self.entries.remove(place);
-        let device = match entry.stage {
-            Stage::Sent { device, .. } => device,
+        let device = match &entry.stage {
+            Stage::Sent { device, .. } => device.clone(),
             _ => String::new(),
         };
         let notice = match result {
-            Err(reason) if reason == "no_answer" => Notice::DidNotRespond { device },
+            Ok(()) => {
+                let answered = |of| Effect::Answered { of, awaits: Awaits::FirstView };
+                return effects.extend(entry.of.map(answered));
+            }
             // A newer press took its place.
-            Err(reason) if reason != "superseded" => Notice::CouldNot { device, reason },
-            _ => return,
+            Err(reason) if reason == "superseded" => {
+                return effects.extend(over(entry.of, Outcome::GivenUp));
+            }
+            Err(reason) if reason == "no_answer" => Notice::DidNotRespond { device },
+            Err(reason) => Notice::CouldNot { device, reason },
         };
-        if !entry.unwanted {
-            effects.push(Effect::Notify(notice));
-        }
+        effects.extend(failed(&entry, notice));
     }
+}
+
+/// Nobody is told of one that is not wanted any more.
+fn failed(entry: &Entry, notice: Notice) -> Vec<Effect> {
+    let (told, outcome) = if entry.unwanted {
+        (None, Outcome::GivenUp)
+    } else {
+        (Some(Effect::Notify(notice)), Outcome::Failed)
+    };
+    told.into_iter().chain(over(entry.of, outcome)).collect()
 }
 
 #[cfg(test)]

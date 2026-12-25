@@ -2,7 +2,7 @@
 //! (`docs/architecture.md` §12). `FROM=… RUNS=…` chooses other seeds. A play may be counted once too
 //! often or not at all in about 1 run of 1,000: when both computers play parts of a song, each knows only its own, and a
 //! song may end within seconds of the limit. So few are let pass. What plays, and a pause, must be right in every run.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod segno;
 
@@ -15,7 +15,7 @@ use segno_client::{
     machine::{
         Effect, Event, Frame, Machine, Steady,
         holder::{CallId, ReadFailure, Sound, Write, WriteFailure},
-        lane::{Failure, Load, Press},
+        lane::{Failure, Load, Press, PressId},
         link::Why,
         plays::Verdict,
     },
@@ -118,6 +118,8 @@ struct Computer {
     sounds: bool,
     /// Where an earlier start of the player's clock ended.
     round: u64,
+    /// The presses without an outcome.
+    open: Vec<PressId>,
     /// Paused with `PauseHere`, and nothing since that could start music here.
     quiet: bool,
 }
@@ -156,6 +158,7 @@ impl World {
             ms: 0,
             sounds: false,
             round: 0,
+            open: Vec::new(),
             quiet: false,
         };
         let mut world = Self {
@@ -388,7 +391,10 @@ impl World {
         self.note(format!("d{device} presses {press:?}"));
         let pauses_here = press == Press::PauseHere;
         self.computers[device].quiet = pauses_here || self.computers[device].quiet && !press.can_start();
-        self.tell(device, Event::Press(press));
+        self.count += 1;
+        let id = PressId(self.count);
+        self.computers[device].open.push(id);
+        self.tell(device, Event::Press(id, press));
         assert!(!pauses_here || self.computers[device].song.is_none(), "it still plays here");
     }
 
@@ -397,6 +403,13 @@ impl World {
         for effect in effects {
             self.carry_out(device, effect);
         }
+        let computer = &self.computers[device];
+        let mut known: Vec<_> = computer.machine.presses().collect();
+        known.sort_unstable();
+        assert_eq!(
+            known, computer.open,
+            "left: the presses the machine knows, right: those without an outcome"
+        );
     }
 
     fn ask(&mut self, from: usize, ask: Ask) {
@@ -468,6 +481,12 @@ impl World {
             }
             Effect::Sound(sound) => self.sound(device, sound),
             Effect::Notify(notice) => self.note(format!("d{device} says {notice:?}")),
+            Effect::Pressed { id, outcome } => {
+                self.note(format!("d{device}: {id:?} is {outcome:?}"));
+                let open = &mut self.computers[device].open;
+                let place = open.iter().position(|open| *open == id);
+                open.remove(place.expect("a press gets one outcome only"));
+            }
             _ => {}
         }
     }
@@ -711,6 +730,7 @@ fn run(seed: u64, log: &mut Vec<String>) {
             world.run_until(length + 102_000);
         }
         world.check_agreement();
+        assert!(world.computers.iter().all(|it| it.open.is_empty()), "every press gets an outcome");
         if ends_with_pause {
             assert_eq!(world.segno.playing(), None, "it plays after the last Pause");
         }

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use super::{
     edit::{Edit, Songs},
-    lane::{AddFailure, QueueList},
+    lane::{AddFailure, PressId, QueueList},
 };
 
 /// So many albums and playlists are read at a time.
@@ -13,6 +13,7 @@ const MOST_READS: usize = 4;
 
 #[derive(Debug)]
 struct Waiting {
+    of: PressId,
     edit: Edit,
     /// The live queue when it was added.
     seen: QueueList,
@@ -32,6 +33,9 @@ enum Stage {
     Failed(AddFailure),
 }
 
+/// The edit with its songs and the live queue when it was added, or why it cannot be added.
+type Next = Result<(Edit, QueueList), AddFailure>;
+
 #[derive(Debug, Default)]
 pub struct Adding {
     waiting: VecDeque<Waiting>,
@@ -44,10 +48,10 @@ impl Adding {
         self.waiting.is_empty()
     }
 
-    pub fn add(&mut self, edit: Edit, seen: QueueList) {
+    pub fn add(&mut self, of: PressId, edit: Edit, seen: QueueList) {
         let is_read_first = edit.songs().is_some_and(Songs::is_read_first);
         let stage = if is_read_first { Stage::Unread } else { Stage::Ready };
-        self.waiting.push_back(Waiting { edit, seen, stage });
+        self.waiting.push_back(Waiting { of, edit, seen, stage });
     }
 
     /// What is to be read now.
@@ -94,25 +98,33 @@ impl Adding {
     }
 
     /// The one that was added first, once it is known what becomes of it.
-    pub fn next(&mut self) -> Option<Result<(Edit, QueueList), AddFailure>> {
+    pub fn next(&mut self) -> Option<(PressId, Next)> {
         let is_known = |waiting: &mut Waiting| !matches!(waiting.stage, Stage::Unread | Stage::Asked(_));
-        let Waiting { edit, seen, stage } = self.waiting.pop_front_if(is_known)?;
-        Some(if let Stage::Failed(why) = stage { Err(why) } else { Ok((edit, seen)) })
+        let Waiting { of, edit, seen, stage } = self.waiting.pop_front_if(is_known)?;
+        Some((of, if let Stage::Failed(why) = stage { Err(why) } else { Ok((edit, seen)) }))
     }
 
-    /// Another queue is live. What has a place in the one before is not added. Says whether there was any.
-    pub fn queue_changed(&mut self, queue_id: &str) -> bool {
-        let before = self.waiting.len();
-        self.waiting.retain(|waiting| !waiting.edit.has_place() || waiting.seen.is_of(queue_id));
-        self.waiting.len() < before
+    /// Another queue is live. What has a place in the one before is not added. Says which these are.
+    pub fn queue_changed(&mut self, queue_id: &str) -> Vec<PressId> {
+        let mut over = Vec::new();
+        self.waiting.retain(|waiting| {
+            let stays = !waiting.edit.has_place() || waiting.seen.is_of(queue_id);
+            over.extend((!stays).then_some(waiting.of));
+            stays
+        });
+        over
     }
 
-    /// Nothing that waits is wanted any more.
-    pub fn clear(&mut self) {
+    pub fn presses(&self) -> impl Iterator<Item = PressId> {
+        self.waiting.iter().map(|waiting| waiting.of)
+    }
+
+    /// Nothing that waits is wanted any more. Says which these are.
+    pub fn clear(&mut self) -> Vec<PressId> {
         if !self.waiting.is_empty() {
             tracing::info!(count = self.waiting.len(), "what still waited to be added is not");
         }
-        self.waiting.clear();
+        self.waiting.drain(..).map(|waiting| waiting.of).collect()
     }
 }
 
@@ -133,12 +145,12 @@ mod tests {
     }
 
     fn sent(adding: &mut Adding) -> Vec<Result<Edit, AddFailure>> {
-        std::iter::from_fn(|| adding.next()).map(|next| next.map(|(edit, _)| edit)).collect()
+        std::iter::from_fn(|| adding.next()).map(|next| next.1.map(|(edit, _)| edit)).collect()
     }
 
     fn added(songs: impl IntoIterator<Item = Songs>) -> Adding {
         let mut adding = Adding::default();
-        songs.into_iter().for_each(|songs| adding.add(append(songs), QueueList::default()));
+        songs.into_iter().for_each(|songs| adding.add(PressId(1), append(songs), QueueList::default()));
         adding
     }
 
@@ -185,7 +197,7 @@ mod tests {
     fn the_same_album_twice_is_read_once() {
         let mut adding = added([album("one")]);
         let [(id, _)] = adding.reads()[..] else { panic!() };
-        adding.add(append(album("one")), QueueList::default());
+        adding.add(PressId(1), append(album("one")), QueueList::default());
         assert_eq!(adding.reads(), []);
         adding.answer(id, &Ok(ids("a")));
         assert_eq!(sent(&mut adding).len(), 2);
@@ -196,7 +208,7 @@ mod tests {
         let mut adding = added([album("one")]);
         let [(old, _)] = adding.reads()[..] else { panic!() };
         adding.clear();
-        adding.add(append(album("one")), QueueList::default());
+        adding.add(PressId(1), append(album("one")), QueueList::default());
         let [(new, _)] = adding.reads()[..] else { panic!() };
         adding.answer(old, &Err(AddFailure::NoAnswer));
         assert_eq!(sent(&mut adding), []);

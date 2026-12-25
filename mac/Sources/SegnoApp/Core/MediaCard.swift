@@ -65,6 +65,6 @@ extension Music {
   func pauseHere() {
     // The core does not know yet of a searched song that waits for its album.
     songIsNotForHere = true
-    core.press(press: .pauseHere)
+    core.press(.pauseHere)
   }
 }

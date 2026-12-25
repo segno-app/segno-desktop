@@ -160,9 +160,12 @@ final class FakeCore: SegnoCore, @unchecked Sendable {
     return file
   }
 
-  override func press(press: Press) {
-    presses.withLock { $0.append(press) }
+  override func press(press: Press) -> UInt64 {
     note("\(press)")
+    return presses.withLock {
+      $0.append(press)
+      return UInt64($0.count)
+    }
   }
 
   override func rate(albumId: String, rating: UInt8, was: UInt8) { note("rate \(albumId) \(was) to \(rating)") }

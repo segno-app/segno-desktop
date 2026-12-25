@@ -30,7 +30,7 @@ use segno_client::{
 };
 use segno_player_mpv::{MpvPlayer, Output};
 
-use presses::{Notice, Press};
+use presses::{Notice, Outcome, Press};
 use records::{
     Album, AlbumOrder, AlbumPage, AlbumsStart, ArtistPage, ArtistsStart, Colour, Cover, EarlierQueue, Found,
     FoundKind, Live, Playlist, PlaylistPage, Showing, Software, Song, SortedAlbum, Station, all, number,
@@ -274,6 +274,12 @@ pub enum Update {
     Notice {
         notice: Notice,
     },
+    /// What became of the press with this number. Each gets exactly one as long as the core runs, after the `Live` or the
+    /// `Notice` that belongs to it. The app then drops its own picture of the press and shows the live view.
+    Pressed {
+        id: u64,
+        outcome: Outcome,
+    },
     /// It comes when that changes; until the first one they fit.
     Versions {
         versions: Versions,
@@ -311,6 +317,7 @@ impl From<client::Update> for Update {
                 Self::Live { live: Live::new(&view, place, here, facts) }
             }
             client::Update::Notice(notice) => Self::Notice { notice: notice.into() },
+            client::Update::Pressed { id, outcome } => Self::Pressed { id: id.0, outcome: outcome.into() },
             client::Update::Versions(versions) => Self::Versions { versions: versions.into() },
             client::Update::ReadPageAgain => Self::ReadPageAgain,
             client::Update::Songs { songs, missing } => {
@@ -417,8 +424,10 @@ impl SegnoCore {
         Ok(Self { client, quits })
     }
 
-    pub fn press(&self, press: Press) {
-        self.client.press(press.into());
+    /// Its number, which is never 0. `Update::Pressed` says what became of it. Call this on the thread that takes the
+    /// updates: on another one that update can be there before the app knows the number.
+    pub fn press(&self, press: Press) -> u64 {
+        self.client.press(press.into()).0
     }
 
     /// The page in front has changed. That is all a page does about colour.

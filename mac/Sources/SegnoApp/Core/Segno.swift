@@ -33,3 +33,8 @@ extension Segno {
     )
   }
 }
+
+extension SegnoCoreProtocol {
+  /// For whoever does not wait for `Update.pressed`.
+  func press(_ press: Press) { _ = self.press(press: press) }
+}

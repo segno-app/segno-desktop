@@ -98,6 +98,27 @@ impl From<Songs> for edit::Songs {
     }
 }
 
+/// What became of a press. The words are in the notices.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum Outcome {
+    /// `Live` shows it by now.
+    Done,
+    /// Nobody waits for it any more. Segno may have carried it out all the same: `Live` tells what is true.
+    GivenUp,
+    /// Not carried out, or not known to be. A `Notice` says why.
+    Failed,
+}
+
+impl From<lane::Outcome> for Outcome {
+    fn from(outcome: lane::Outcome) -> Self {
+        match outcome {
+            lane::Outcome::Done => Self::Done,
+            lane::Outcome::GivenUp => Self::GivenUp,
+            lane::Outcome::Failed => Self::Failed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum Press {
     Play,

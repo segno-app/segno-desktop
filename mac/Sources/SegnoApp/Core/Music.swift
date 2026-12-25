@@ -73,7 +73,7 @@ final class Music {
     self.core = core
     covers = Covers { try await core.cover(cover: $0, pixels: $1, again: $2) }
     theme = Theme(covers: covers)
-    queue = LiveQueue(wait: wait) { core.press(press: $0) }
+    queue = LiveQueue(wait: wait) { core.press($0) }
     position = Position { core.steadyNow() }
     queue.lost = { [weak self] in self?.say(Words.of(.queueChanged)) }
     Task { [weak self] in
@@ -113,6 +113,8 @@ final class Music {
     case .volume(let level, let muted): follow(volume: level, isMuted: muted)
     case .readPageAgain: changes += 1
     case .versions(let versions): self.versions = versions
+    // The queue and Skip Album still go by the live view.
+    case .pressed: break
     case .rated(let albumID, let rating):
       ratings[albumID] = rating
       // Best New and an artist's mean go by the stars.
@@ -257,7 +259,7 @@ final class Music {
   func start(_ press: Press) {
     songPlay?.cancel()
     player.startsStation = nil
-    core.press(press: press)
+    core.press(press)
   }
 
   func play(album id: String, from index: UInt32 = 0, at positionMs: UInt64 = 0) {
@@ -352,7 +354,7 @@ final class Music {
       }
       guard !Task.isCancelled else { return }
       start(.load(what: load, index: UInt32(index), positionMs: 0))
-      if songIsNotForHere { core.press(press: .pauseHere) }
+      if songIsNotForHere { core.press(.pauseHere) }
     }
   }
 
