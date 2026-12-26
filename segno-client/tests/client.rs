@@ -474,7 +474,7 @@ async fn lists_of_albums_follow_the_resume_points() {
     let list =
         |point: &str| format!(r#"{{"items":[{{"id":"al_1","resume":{point}}},{{"id":"al_2"}}],"total":2}}"#);
     let fields = "fields=id,name,letter,artistName,credit,artists,isCompilation,year,releaseDate,originalReleaseDate,\
-        songCount,durationMs,cover,accent,createdAt,lastStartedAt,userRating,progress,resume";
+        songCount,durationMs,cover,accent,windowColors,createdAt,lastStartedAt,userRating,progress,resume";
     let whole = format!("albums?sort=name&{fields}&limit=120&offset=0");
     let shelf = format!("albums?sort=added&{fields}&limit=9");
     let etag = "etag: W/\"1\"\r\n";
@@ -972,4 +972,43 @@ async fn a_dropped_waveform_is_not_asked_for_and_only_four_are_at_once() {
     for reading in readings {
         assert_eq!(bar(reading).await, 0.5);
     }
+}
+
+/// §6.9: window colours of a cover outside a payload, cached by ETag; absent or unsupported returns `None`.
+#[tokio::test]
+async fn window_colors_of_a_cover() {
+    use segno_client::api::{Rgb, WindowColors, WindowScheme};
+
+    let (segno, client, _updates) = Segno::start().await;
+    let path = "covers/cv_1/window-colors";
+    let etag = "etag: \"wc1\"\r\n";
+    let body = r##"{"algorithm":"segno-window-colors","version":1,"coverId":"cv_1","scheme":"light","ground":"#F3E600","ink":"#191800","accent":"#D51675"}"##;
+    let expected = WindowColors {
+        scheme: WindowScheme::Light,
+        ground: Rgb(0xF3, 0xE6, 0x00),
+        ink: Rgb(0x19, 0x18, 0x00),
+        accent: Rgb(0xD5, 0x16, 0x75),
+    };
+
+    let first = client.library().window_colors("cv_1");
+    segno.answer(path, "200 OK", etag, body).await;
+    assert_eq!(within(first).await, Ok(Some(expected)));
+
+    let second = client.library().window_colors("cv_1");
+    let asked = segno.answer(path, "304 Not Modified", etag, "").await;
+    assert!(asked.contains("if-none-match: \"wc1\""), "{asked}");
+    assert_eq!(within(second).await, Ok(Some(expected)));
+
+    let missing = client.library().window_colors("cv_missing");
+    segno.answer("covers/cv_missing/window-colors", "404 Not Found", "", r#"{"code":"not_found"}"#).await;
+    assert_eq!(within(missing).await, Ok(None));
+
+    // Older Segno without the endpoint answers a plain 404.
+    let older = client.library().window_colors("cv_old");
+    segno.answer("covers/cv_old/window-colors", "404 Not Found", "", "404 page not found\n").await;
+    assert_eq!(within(older).await, Ok(None));
+
+    let failed = client.library().window_colors("cv_err");
+    segno.answer("covers/cv_err/window-colors", "503 Service Unavailable", "", "").await;
+    assert_eq!(within(failed).await, Err(ReadError::NoAnswer));
 }

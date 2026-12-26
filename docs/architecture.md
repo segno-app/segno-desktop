@@ -485,6 +485,9 @@ enum Event { Sounding(StartId), Place { start, ms }, Waiting(StartId), NextIs(Op
   first, at the next start, so no file goes while a page uses it. A file the app cannot decode is fetched again. The core delivers encoded images, the app decodes them away from the UI thread.
   Segno's sizes and that version are kept in the cache too: after a start covers on this computer show without an answer,
   and every new connection reads them again. The app asks the core which size it gets and has no list of its own.
+- **Window colours** (§6.9) travel on albums, artists and playlists when Segno computes them, and `Library::window_colors`
+  reads `GET /covers/{id}/window-colors` with ETag caching for covers outside a payload, returning `None` when a cover has
+  none or when an older Segno does not serve them. No app here uses them yet, so the binding does not have them.
 - **Waveforms** (REQ-BRW-13) are for a seek bar, so an app asks for that of the playing song and the next one. While Segno
   computes one (`pending`, §6.6), the reading waits inside the core. It asks again when `media.ready` names the song,
   after every `library.changed` and `resync`, and with every `ReadPageAgain` of a new connection. `media.ready` alone is
@@ -537,7 +540,7 @@ have it too, because they are parts of the apps. A release of the apps has the t
 `segno-client` has its own, in `segno-client/Cargo.toml`, so that another project can use the core at a fixed version:
 
 ```toml
-segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segno-client-v0.3.0" }
+segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segno-client-v0.4.0" }
 ```
 
 - It goes up with a change to `segno-client/` that others should get: at the latest with the next release of the apps, if

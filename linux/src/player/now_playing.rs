@@ -415,6 +415,7 @@ impl NowPlaying {
                 duration_ms: length.sum(),
                 cover: self.context.state.now().as_ref().and_then(|now| now.cover.clone()),
                 accent: None,
+                window_colors: None,
                 owner: None,
                 // Its version isn't known here.
                 read_only: true,

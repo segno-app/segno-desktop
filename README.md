@@ -188,7 +188,7 @@ as [SECURITY.md](SECURITY.md) says.
 | [docs/requirements.md](docs/requirements.md) | What the core and the apps must do, numbered and testable |
 | [docs/architecture.md](docs/architecture.md) | How the core and the apps are built, and why |
 | [docs/design-guide.md](docs/design-guide.md) | The look and words all apps share, and where they differ and why |
-| [api-v1.md](https://github.com/segno-app/segno/blob/d767c91c2f86815034c8fa5682127fd61ba845ad/docs/api/api-v1.md) | Segno's API, in the server's repository, as these apps are built for it |
+| [api-v1.md](https://github.com/segno-app/segno/blob/v0.43.0/docs/api/api-v1.md) | Segno's API, in the server's repository, as these apps are built for it |
 | [CHANGELOG.md](CHANGELOG.md) | What is new in each version |
 | [SECURITY.md](SECURITY.md) | How to report a security problem |
 | [AGENTS.md](AGENTS.md) | The rules for work on this repository, for people and agents |

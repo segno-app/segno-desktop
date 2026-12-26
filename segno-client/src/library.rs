@@ -20,7 +20,7 @@ use tokio::{
 };
 
 use crate::{
-    api::{Album, Artist, Cover, Palette, Playlist, Progress, ResumePoint, Song, Time, Writer},
+    api::{Album, Artist, Cover, Palette, Playlist, Progress, ResumePoint, Song, Time, WindowColors, Writer},
     best::best,
     covers::{Covers, Renditions},
     driver::Input,
@@ -508,6 +508,8 @@ pub struct Server {
     #[serde(default)]
     api_versions: ApiVersions,
     accents: Option<Accents>,
+    #[serde(default)]
+    window_colors: Option<WindowColorsFallback>,
 }
 
 /// What answers there, for About.
@@ -523,9 +525,18 @@ struct Accents {
     fallback: Option<Palette>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct WindowColorsFallback {
+    fallback: Option<WindowColors>,
+}
+
 impl Server {
     pub fn fallback(&self) -> Option<Palette> {
         self.accents.as_ref()?.fallback
+    }
+
+    pub fn window_colors_fallback(&self) -> Option<WindowColors> {
+        self.window_colors.as_ref()?.fallback
     }
 
     pub fn versions(&self) -> Versions {
@@ -852,6 +863,22 @@ impl Library {
         self.cover_file(cover, pixels, false)
     }
 
+    /// The colours of a whole window for a cover (§6.9), for covers outside a payload. `None`: Segno has none for
+    /// this cover, or does not compute them.
+    pub fn window_colors(&self, cover_id: &str) -> Reading<Option<WindowColors>> {
+        let path = format!("covers/{cover_id}/window-colors");
+        self.read(async move |library| match library.get::<WindowColors>(&path).await {
+            Ok(colors) => Ok(Some(*colors)),
+            Err(error)
+                if matches!(error.code(), Some(Code::NotFound))
+                    || matches!(error.code(), Some(Code::Other(code)) if code == "404") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        })
+    }
+
     /// The same once more, after its file turned out to be damaged.
     pub fn cover_again(&self, cover: &Cover, pixels: u32) -> Reading<PathBuf> {
         self.cover_file(cover, pixels, true)
@@ -1039,6 +1066,17 @@ mod tests {
             (r#"{"id":"s","apiVersions":[2,-1]}"#, Versions::Fit),
         ] {
             assert_eq!(serde_json::from_str::<Server>(server).unwrap().versions(), expected, "{server}");
+        }
+    }
+
+    #[test]
+    fn server_window_colors_fallback() {
+        let with = r##"{"id":"s","windowColors":{"fallback":{"algorithm":"segno-window-colors","version":1,"scheme":"dark","ground":"#16171A","ink":"#F2F2F5","accent":"#68BEC7"}}}"##;
+        let fallback = serde_json::from_str::<Server>(with).unwrap().window_colors_fallback().unwrap();
+        assert_eq!(fallback.scheme, crate::api::WindowScheme::Dark);
+        assert_eq!(fallback.ground, crate::api::Rgb(0x16, 0x17, 0x1A));
+        for absent in [r#"{"id":"s"}"#, r#"{"id":"s","windowColors":null}"#] {
+            assert_eq!(serde_json::from_str::<Server>(absent).unwrap().window_colors_fallback(), None);
         }
     }
 

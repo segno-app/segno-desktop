@@ -29,8 +29,8 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
 - **Native first.** Use the platform's own components. One of our own needs a one-line reason (REQ-P-01).
 - **Requirements first.** Work names the requirement it meets (`docs/requirements.md`). Behaviour that no requirement
   covers is a question for the maintainer. A word or a measure needs no requirement: the design guide decides it.
-- **The contract** is [Segno's `api-v1.md`](https://github.com/segno-app/segno/blob/d767c91c2f86815034c8fa5682127fd61ba845ad/docs/api/api-v1.md)
-  at the commit in this link, which will be a version tag again with the next release of Segno. No copy is kept here. An update of the
+- **The contract** is [Segno's `api-v1.md`](https://github.com/segno-app/segno/blob/v0.43.0/docs/api/api-v1.md)
+  at the tag in this link. No copy is kept here. An update of the
   link comes with what changes for the apps, and `README.md` has the same link. A gap in the contract is a question for the maintainer, never a workaround.
 - **Segno owns the state and the derived data.** The app shows Segno's live state, sends commands, and plays only with a
   lease Segno granted.

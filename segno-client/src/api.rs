@@ -527,6 +527,8 @@ pub struct Album {
     pub discs: Vec<Disc>,
     pub cover: Option<Cover>,
     pub accent: Option<Palette>,
+    #[serde(default)]
+    pub window_colors: Option<WindowColors>,
     pub created_at: Option<Time>,
     #[serde(default)]
     pub user_rating: u8,
@@ -549,7 +551,7 @@ impl Album {
     }
 
     /// What lists ask for: a third of the whole.
-    pub(crate) const FIELDS: &str = "id,name,letter,artistName,credit,artists,isCompilation,year,releaseDate,originalReleaseDate,songCount,durationMs,cover,accent,createdAt,lastStartedAt,userRating,progress,resume";
+    pub(crate) const FIELDS: &str = "id,name,letter,artistName,credit,artists,isCompilation,year,releaseDate,originalReleaseDate,songCount,durationMs,cover,accent,windowColors,createdAt,lastStartedAt,userRating,progress,resume";
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -575,6 +577,8 @@ pub struct Artist {
     pub song_count: usize,
     pub cover: Option<Cover>,
     pub accent: Option<Palette>,
+    #[serde(default)]
+    pub window_colors: Option<WindowColors>,
     pub mean_rating: Option<f64>,
     #[serde(default)]
     pub play_count: u32,
@@ -605,6 +609,8 @@ pub struct Playlist {
     pub duration_ms: u64,
     pub cover: Option<Cover>,
     pub accent: Option<Palette>,
+    #[serde(default)]
+    pub window_colors: Option<WindowColors>,
     pub owner: Option<Owner>,
     /// Somebody else's: it can't be changed or deleted (§5.3).
     #[serde(default)]
@@ -660,6 +666,29 @@ pub struct Glow {
     pub strength: f64,
 }
 
+/// Whether a cover's ground counts as dark or light (§6.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
+#[serde(rename_all = "lowercase")]
+pub enum WindowScheme {
+    Light,
+    /// Also any value this version does not know (§2.6).
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+/// The colours of a whole window from a cover, as Segno worked them out (§6.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
+#[serde(rename_all = "camelCase")]
+pub struct WindowColors {
+    pub scheme: WindowScheme,
+    pub ground: Rgb,
+    pub ink: Rgb,
+    pub accent: Rgb,
+}
+
 #[cfg(all(test, feature = "serialize"))]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -676,6 +705,10 @@ mod tests {
     fn palette() -> Value {
         json!({ "raw": "#0a1b2c", "text": "#ffffff", "onAccent": "#000000",
             "backdrop": { "color": "#102030", "strength": 0.5 } })
+    }
+
+    fn window_colors() -> Value {
+        json!({ "scheme": "light", "ground": "#f3e600", "ink": "#191800", "accent": "#d51675" })
     }
 
     #[test]
@@ -715,20 +748,40 @@ mod tests {
             "releaseTypes": ["ep"], "genres": ["Trip-Hop"], "recordLabel": null, "catalogNumber": null,
             "edition": { "title": "Deluxe", "year": null }, "media": null, "audioFormat": "flac", "songCount": 1,
             "durationMs": 1, "discs": [{ "disc": 1, "title": null, "durationMs": 1 }], "cover": cover,
-            "accent": palette(), "createdAt": time, "userRating": 5, "playCount": 3, "lastListenedAt": null,
+            "accent": palette(), "windowColors": window_colors(), "createdAt": time, "userRating": 5, "playCount": 3, "lastListenedAt": null,
             "lastStartedAt": time, "progress": "unfinished",
             "resume": { "targetId": "x", "songId": "a", "index": 0, "positionMs": 1, "songDurationMs": 2,
                 "updatedAt": time, "updatedBy": { "deviceId": "d", "deviceName": "Pixel", "kind": null } },
             "appearsOn": false }));
         same::<Artist>(
             &json!({ "id": "ar", "name": "The B", "sortName": "B", "letter": "B", "genres": [], "albumCount": 1,
-            "releaseCount": 1, "songCount": 1, "cover": null, "accent": null, "meanRating": 4.5, "playCount": 3,
+            "releaseCount": 1, "songCount": 1, "cover": null, "accent": null, "windowColors": null, "meanRating": 4.5, "playCount": 3,
             "lastPlayedAt": time }),
         );
         same::<Playlist>(
             &json!({ "id": "p", "name": "P", "comment": null, "songCount": 1, "durationMs": 1, "cover": null,
-            "accent": null, "owner": { "id": "u", "name": "alice" }, "readOnly": true, "version": 2, "updatedAt": time,
+            "accent": null, "windowColors": null, "owner": { "id": "u", "name": "alice" }, "readOnly": true, "version": 2, "updatedAt": time,
             "mosaic": [cover] }),
+        );
+    }
+
+    #[test]
+    fn window_colors_are_optional_and_ignore_unknown_members() {
+        let older: Album = serde_json::from_value(json!({ "id": "x" })).unwrap();
+        assert_eq!(older.window_colors, None);
+        let full: WindowColors = serde_json::from_value(json!({
+            "algorithm": "segno-window-colors", "version": 1, "coverId": "cv_1",
+            "scheme": "future", "ground": "#16171A", "ink": "#F2F2F5", "accent": "#68BEC7"
+        }))
+        .unwrap();
+        assert_eq!(
+            full,
+            WindowColors {
+                scheme: WindowScheme::Dark,
+                ground: Rgb(0x16, 0x17, 0x1A),
+                ink: Rgb(0xF2, 0xF2, 0xF5),
+                accent: Rgb(0x68, 0xBE, 0xC7),
+            }
         );
     }
 
