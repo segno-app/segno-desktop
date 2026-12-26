@@ -92,9 +92,12 @@ pub extern "C" fn open(songs: *mut c_void, address: *mut c_char, info: *mut sys:
 // `open`, and nothing after `close`. Only `cancel_read` may run beside them. It touches a field of its own.
 
 extern "C" fn read(cookie: *mut c_void, buffer: *mut c_char, bytes: u64) -> i64 {
+    if buffer.is_null() {
+        return -1;
+    }
     let cookie = cookie.cast::<Cookie>();
     let (stream, broken) = unsafe { (&mut (*cookie).stream, &(*cookie).broken) };
-    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).min(isize::MAX as usize);
     let buffer = unsafe { slice::from_raw_parts_mut(buffer.cast::<u8>(), bytes) };
     match stream.read(buffer) {
         Ok(read) => {

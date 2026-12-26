@@ -43,7 +43,9 @@ it, so a new clone and a new worktree do not have it yet: put it there before yo
   neither; the checks refuse them. A script whose output is its result may print.
 - **Secrets.** Never print, log or commit a device token or password.
 - **Documents** say how things work now, without dates or history. A change of behaviour changes its document in the same
-  commit. Comments and test names cite requirements (REQ) and sections of the contract (§), not people or reviews.
+  commit. Comments and test names cite requirements (REQ) and sections of the contract (§), not people or reviews. A doc
+  over about 60 KB is trimmed or split before more is added; normative reference specs (`docs/architecture.md`,
+  `docs/design-guide.md`) are exempt so they stay searchable in one place.
 - **Private things stay out**: no names of your hosts, servers, accounts or people in code, tests or documents.
 
 ## When a change is ready

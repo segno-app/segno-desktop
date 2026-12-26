@@ -18,7 +18,7 @@ Each app is native to its system. What they have in common, everything about Seg
 ## Install
 
 You need a server with [Segno](https://github.com/segno-app/segno#install) 0.42.0 or newer, and an account on it. The
-[latest release](../../releases/latest) has the apps:
+[latest release](https://github.com/segno-app/segno-desktop/releases/latest) has the apps:
 
 | System | File |
 |---|---|
@@ -90,7 +90,7 @@ Runs on Windows 10 22H2 or later, x64 or ARM64. To build it, on the kind of comp
 
    ```bash
    p=mingw-w64-ucrt-x86_64
-   pacman -S --needed git make patch tar xz bzip2 unzip diffutils $p-toolchain $p-meson $p-ninja $p-nasm $p-pkgconf \
+   pacman -S --needed git curl make patch tar xz bzip2 unzip diffutils $p-toolchain $p-meson $p-ninja $p-nasm $p-pkgconf \
      $p-python $p-python-jinja $p-freetype $p-harfbuzz $p-fribidi $p-libunibreak $p-zlib $p-bzip2 $p-libiconv $p-vulkan-headers
    ```
 

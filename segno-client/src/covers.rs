@@ -80,7 +80,13 @@ impl Covers {
         if !again && is_there(&file) {
             return Ok(file);
         }
-        let bytes = http.bytes(&format!("covers/{}?size={size}&v={version}", cover.id)).await?;
+        let bytes = http
+            .bytes(&format!(
+                "covers/{}?size={size}&v={}",
+                crate::http::segment(&cover.id),
+                crate::http::segment(version)
+            ))
+            .await?;
         let (folder, target) = (self.folder.clone(), file.clone());
         let written = tokio::task::spawn_blocking(move || {
             fs::create_dir_all(&folder)?;

@@ -56,11 +56,11 @@ pub enum ReadError {
 }
 
 fn album_path(id: &str) -> String {
-    format!("albums/{id}?include=songs")
+    format!("albums/{}?include=songs", crate::http::segment(id))
 }
 
 fn playlist_path(id: &str) -> String {
-    format!("playlists/{id}?include=songs")
+    format!("playlists/{}?include=songs", crate::http::segment(id))
 }
 
 impl From<ReadError> for AddFailure {
@@ -496,6 +496,15 @@ impl ApiVersions {
     }
 }
 
+fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// What `GET /server` says that this core uses (§3.6).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -507,8 +516,9 @@ pub struct Server {
     pub software: Software,
     #[serde(default)]
     api_versions: ApiVersions,
+    #[serde(default, deserialize_with = "lenient_option")]
     accents: Option<Accents>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_option")]
     window_colors: Option<WindowColorsFallback>,
 }
 
@@ -734,6 +744,11 @@ impl Library {
         self.read(async |library| Ok(library.server().await?.software))
     }
 
+    /// Fallback window colours from `GET /server` (§6.9), when Segno provides them.
+    pub fn window_colors_fallback(&self) -> Reading<Option<WindowColors>> {
+        self.read(async |library| Ok(library.server().await?.window_colors_fallback()))
+    }
+
     pub fn playlists(&self) -> Reading<Vec<Arc<Playlist>>> {
         self.read(async |library| library.list("playlists?sort=name").await)
     }
@@ -744,7 +759,7 @@ impl Library {
     }
 
     pub fn artist(&self, id: &str) -> Reading<Arc<ArtistPage>> {
-        let path = format!("artists/{id}?include=albums");
+        let path = format!("artists/{}?include=albums", crate::http::segment(id));
         self.read(async move |library| library.get(&path).await)
     }
 
@@ -789,7 +804,8 @@ impl Library {
 
     /// Undo after Dislike (REQ-QUE-07).
     pub fn undo_dislike(&self, station: &str, album_id: &str) -> Reading<()> {
-        let path = format!("autodj/{station}/dislikes/{album_id}");
+        let path =
+            format!("autodj/{}/dislikes/{}", crate::http::segment(station), crate::http::segment(album_id));
         self.read(async move |library| library.0.http.delete(&path).await)
     }
 
@@ -801,7 +817,7 @@ impl Library {
 
     /// Deletes a playlist for good. `false`: it is another version by now, so nothing was deleted.
     pub fn delete_playlist(&self, id: &str, version: u64) -> Reading<bool> {
-        let path = format!("playlists/{id}");
+        let path = format!("playlists/{}", crate::http::segment(id));
         self.read(async move |library| match library.0.http.delete_version(&path, version).await {
             Err(error) if error.code() == Some(&Code::VersionConflict) => Ok(false),
             // Somebody else has deleted it, or the answer to an earlier try was lost.
@@ -866,7 +882,7 @@ impl Library {
     /// The colours of a whole window for a cover (§6.9), for covers outside a payload. `None`: Segno has none for
     /// this cover, or does not compute them.
     pub fn window_colors(&self, cover_id: &str) -> Reading<Option<WindowColors>> {
-        let path = format!("covers/{cover_id}/window-colors");
+        let path = format!("covers/{}/window-colors", crate::http::segment(cover_id));
         self.read(async move |library| match library.get::<WindowColors>(&path).await {
             Ok(colors) => Ok(Some(*colors)),
             Err(error)
@@ -1253,5 +1269,27 @@ mod tests {
             assert_eq!(section(types, false), expected, "{types:?}");
             assert_eq!(section(types, true), Section::AppearsOn, "{types:?}");
         }
+    }
+
+    #[test]
+    fn server_ignores_malformed_colours_without_losing_versions() {
+        let server: Server = serde_json::from_value(serde_json::json!({
+            "id": "srv_1",
+            "software": { "name": "Segno", "version": "0.43.0" },
+            "apiVersions": [1],
+            "accents": { "fallback": "bad" },
+            "windowColors": { "fallback": { "scheme": "dark", "ground": "bad" } }
+        }))
+        .unwrap();
+        assert_eq!(server.software.version, "0.43.0");
+        assert_eq!(server.versions(), Versions::Fit);
+        assert_eq!(server.fallback(), None);
+        assert_eq!(server.window_colors_fallback(), None);
+    }
+
+    #[test]
+    fn path_segments_encode_traversal_and_query_characters() {
+        assert_eq!(album_path("al_1-a~b"), "albums/al_1-a~b?include=songs");
+        assert_eq!(album_path("../other?x=1#y"), "albums/%2E%2E%2Fother%3Fx%3D1%23y?include=songs");
     }
 }

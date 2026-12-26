@@ -630,7 +630,9 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl<'de> Deserialize<'de> for Rgb {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6);
+        let digits = text
+            .strip_prefix('#')
+            .filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let number = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
         let [_, r, g, b] = number.ok_or_else(|| D::Error::custom("not a colour"))?.to_be_bytes();
         Ok(Self(r, g, b))
@@ -766,6 +768,18 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_cannot_be_written_is_an_error() {
+        assert!(serde_json::to_value(Time(u64::MAX)).is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod deserialize_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
     fn window_colors_are_optional_and_ignore_unknown_members() {
         let older: Album = serde_json::from_value(json!({ "id": "x" })).unwrap();
         assert_eq!(older.window_colors, None);
@@ -786,7 +800,9 @@ mod tests {
     }
 
     #[test]
-    fn a_time_that_cannot_be_written_is_an_error() {
-        assert!(serde_json::to_value(Time(u64::MAX)).is_err());
+    fn rgb_rejects_signed_and_malformed_hex() {
+        for bad in ["#+12345", "#-12345", "#12345", "#1234567", "123456", "#gggggg"] {
+            assert!(serde_json::from_value::<Rgb>(json!(bad)).is_err(), "{bad} should fail");
+        }
     }
 }

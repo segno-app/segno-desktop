@@ -42,7 +42,7 @@ impl Media for SongMedia {
     }
 
     fn open(&self) -> Box<dyn Stream> {
-        let path = format!("songs/{}/stream", self.song_id);
+        let path = format!("songs/{}/stream", crate::http::segment(&self.song_id));
         let source = Source { http: self.http.clone(), path, runtime: self.runtime.clone() };
         let cancelled = Arc::new(Cancelled::default());
         let pieces = source.read_from(0, None, &cancelled);

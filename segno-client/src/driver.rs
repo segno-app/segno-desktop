@@ -346,7 +346,8 @@ impl Driver {
                 }
                 Effect::ReadQueue { call, queue_id } => {
                     self.ask(async move |http| {
-                        Some(match http.get(&format!("queues/{queue_id}?include=songs")).await {
+                        let path = format!("queues/{}?include=songs", crate::http::segment(&queue_id));
+                        Some(match http.get(&path).await {
                             Ok(queue) => Answer::QueueRead { call, answer: Ok(queue) },
                             Err(error) => match error.code() {
                                 Some(Code::Unauthorized) => Answer::Unauthorized,
@@ -362,7 +363,7 @@ impl Driver {
                     tracing::info!(?call, body = ?write.body, if_match = write.if_match, command = ?write.command, "write");
                     self.ask(async move |http| {
                         let (body, headers) = commands::playback(&write);
-                        let path = format!("queues/{}/playback", write.queue_id);
+                        let path = format!("queues/{}/playback", crate::http::segment(&write.queue_id));
                         Some(match http.write(&path, &body, &headers).await {
                             Ok(queue) => Answer::Written { call, answer: Ok(queue) },
                             Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
@@ -440,8 +441,11 @@ impl Driver {
             return;
         };
         let path = match &read {
-            Read::Queue => format!("queues/{}?include=songs", queue.id),
-            Read::Songs(ids) => format!("songs?ids={}", ids.join(",")),
+            Read::Queue => format!("queues/{}?include=songs", crate::http::segment(&queue.id)),
+            Read::Songs(ids) => {
+                let encoded: Vec<_> = ids.iter().map(|id| crate::http::segment(id)).collect();
+                format!("songs?ids={}", encoded.join(","))
+            }
         };
         self.ask(async move |http| {
             let answer = match read {
@@ -477,7 +481,8 @@ impl Driver {
         }
         if let Some(cover_id) = step.ask {
             self.ask(async move |http| {
-                let palette = match http.get::<Palette>(&format!("covers/{cover_id}/accent")).await {
+                let path = format!("covers/{}/accent", crate::http::segment(&cover_id));
+                let palette = match http.get::<Palette>(&path).await {
                     Ok(palette) => Ok(Some(palette)),
                     Err(
                         Error::Refused { code: Code::Unavailable, .. } | Error::NoAnswer(_) | Error::NotSegno,
@@ -506,7 +511,8 @@ impl Driver {
             }
             self.ask(async move |http| {
                 let body = serde_json::json!({ "rating": rating });
-                let answer = http.put::<Rating>(&format!("albums/{album_id}/rating"), &body).await;
+                let path = format!("albums/{}/rating", crate::http::segment(&album_id));
+                let answer = http.put::<Rating>(&path, &body).await;
                 Some(match answer {
                     Ok(Rating { rating }) => Answer::Rated { album_id, rating: Some(rating) },
                     Err(error) => otherwise(&error, Answer::Rated { album_id, rating: None }),

@@ -11,7 +11,9 @@ set -euo pipefail
 [[ $SEGNO_APP_SIGN_IN == *@* ]] || { echo "SEGNO_APP_SIGN_IN is not user@address" >&2; exit 1; }
 password=$(cat "$SEGNO_APP_PASSWORD_FILE")
 address=${SEGNO_APP_SIGN_IN##*@}
-host=${address%:*} servers=${SEGNO_APP_TEST_SERVERS:-}
+authority=${address#*://}
+authority=${authority%%/*}
+host=${authority%:*} servers=${SEGNO_APP_TEST_SERVERS:-}
 [[ ",localhost,127.0.0.1,${servers// /}," == *",$host,"* ]] ||
     { echo "$host is not in SEGNO_APP_TEST_SERVERS" >&2; exit 1; }
 client=${SEGNO_CONNECT_CLIENT:+$(cd "$SEGNO_CONNECT_CLIENT" && pwd)}
@@ -26,6 +28,7 @@ if [[ -z $client ]]; then
     exit
 fi
 export DUMMY=$client DUMMY_TOKEN=$PWD/target/dummy-token
-(cd "$DUMMY" && python3 -m segno_connect --url "http://$SEGNO_ADDRESS" --name "Segno test dummy" \
+[[ $SEGNO_ADDRESS == *://* ]] && url=$SEGNO_ADDRESS || url=http://$SEGNO_ADDRESS
+(cd "$DUMMY" && python3 -m segno_connect --url "$url" --name "Segno test dummy" \
     --token-file "$DUMMY_TOKEN" login > /dev/null)
 cargo test --quiet -p segno-player-mpv --test live --locked -- --ignored --test-threads=1

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, StatusCode, Url, header};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio_tungstenite::{
@@ -15,6 +16,12 @@ use crate::{device::Device, secret::Secret};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'~');
+
+/// Encodes one API path segment so server-supplied ids cannot traverse paths or inject queries.
+pub(crate) fn segment(value: &str) -> String {
+    utf8_percent_encode(value, PATH_SEGMENT).to_string()
+}
 
 /// Segno's stable error codes that the core acts on (§2.3). Any other code is `Other`.
 #[derive(Debug, Clone, PartialEq, Eq)]

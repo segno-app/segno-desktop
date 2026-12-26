@@ -215,6 +215,6 @@ How the pages look is in the design guide.
 
 ## 13. Not in the first version
 
-Offline downloads and playing without Segno, choosing an output device in the app, a mini player, a tray icon, automatic
+Offline downloads and playing without Segno, choosing an output device in the app, a tray icon, automatic
 updates, Flatpak and Flathub, a KDE version, a light style, lyrics, and creating or editing playlists beyond
 saving the queue and deleting one.
