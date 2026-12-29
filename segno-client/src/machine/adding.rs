@@ -17,6 +17,8 @@ struct Waiting {
     edit: Edit,
     /// The live queue when it was added.
     seen: QueueList,
+    /// Exact `entryId`s captured at press time for Remove/Move (preserves duplicate-song identity).
+    captured: Option<Vec<String>>,
     stage: Stage,
 }
 
@@ -33,8 +35,8 @@ enum Stage {
     Failed(AddFailure),
 }
 
-/// The edit with its songs and the live queue when it was added, or why it cannot be added.
-type Next = Result<(Edit, QueueList), AddFailure>;
+/// The edit with its songs, the live queue when it was added, and any captured entry IDs, or why it cannot be added.
+type Next = Result<(Edit, QueueList, Option<Vec<String>>), AddFailure>;
 
 #[derive(Debug, Default)]
 pub struct Adding {
@@ -44,10 +46,14 @@ pub struct Adding {
 }
 
 impl Adding {
-    pub fn add(&mut self, of: PressId, edit: Edit, seen: QueueList) {
+    pub fn add(&mut self, of: PressId, edit: Edit, seen: QueueList, captured: Option<Vec<String>>) {
         let is_read_first = edit.songs().is_some_and(Songs::is_read_first);
         let stage = if is_read_first { Stage::Unread } else { Stage::Ready };
-        self.waiting.push_back(Waiting { of, edit, seen, stage });
+        self.waiting.push_back(Waiting { of, edit, seen, captured, stage });
+    }
+
+    pub fn has_ready(&self) -> bool {
+        self.waiting.front().is_some_and(|w| !matches!(w.stage, Stage::Unread | Stage::Asked(_)))
     }
 
     /// What is to be read now.
@@ -96,8 +102,8 @@ impl Adding {
     /// The one that was added first, once it is known what becomes of it.
     pub fn next(&mut self) -> Option<(PressId, Next)> {
         let is_known = |waiting: &mut Waiting| !matches!(waiting.stage, Stage::Unread | Stage::Asked(_));
-        let Waiting { of, edit, seen, stage } = self.waiting.pop_front_if(is_known)?;
-        Some((of, if let Stage::Failed(why) = stage { Err(why) } else { Ok((edit, seen)) }))
+        let Waiting { of, edit, seen, captured, stage } = self.waiting.pop_front_if(is_known)?;
+        Some((of, if let Stage::Failed(why) = stage { Err(why) } else { Ok((edit, seen, captured)) }))
     }
 
     /// Another queue is live. What has a place in the one before is not added. Says which these are.
@@ -137,12 +143,12 @@ mod tests {
     }
 
     fn sent(adding: &mut Adding) -> Vec<Result<Edit, AddFailure>> {
-        std::iter::from_fn(|| adding.next()).map(|next| next.1.map(|(edit, _)| edit)).collect()
+        std::iter::from_fn(|| adding.next()).map(|next| next.1.map(|(edit, _, _)| edit)).collect()
     }
 
     fn added(songs: impl IntoIterator<Item = Songs>) -> Adding {
         let mut adding = Adding::default();
-        songs.into_iter().for_each(|songs| adding.add(PressId(1), append(songs), QueueList::default()));
+        songs.into_iter().for_each(|songs| adding.add(PressId(1), append(songs), QueueList::default(), None));
         adding
     }
 
@@ -189,7 +195,7 @@ mod tests {
     fn the_same_album_twice_is_read_once() {
         let mut adding = added([album("one")]);
         let [(id, _)] = adding.reads()[..] else { panic!() };
-        adding.add(PressId(1), append(album("one")), QueueList::default());
+        adding.add(PressId(1), append(album("one")), QueueList::default(), None);
         assert_eq!(adding.reads(), []);
         adding.answer(id, &Ok(ids("a")));
         assert_eq!(sent(&mut adding).len(), 2);
@@ -200,7 +206,7 @@ mod tests {
         let mut adding = added([album("one")]);
         let [(old, _)] = adding.reads()[..] else { panic!() };
         adding.clear();
-        adding.add(PressId(1), append(album("one")), QueueList::default());
+        adding.add(PressId(1), append(album("one")), QueueList::default(), None);
         let [(new, _)] = adding.reads()[..] else { panic!() };
         adding.answer(old, &Err(AddFailure::NoAnswer));
         assert_eq!(sent(&mut adding), []);

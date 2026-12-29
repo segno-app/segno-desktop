@@ -43,7 +43,9 @@ const REFUSED: &str = r#"{"type":"urn:segno:problem:unauthorized","title":"Unaut
     "code":"unauthorized","instance":"/api/v1/events"}"#;
 
 fn account() -> Account {
-    let folder = std::env::temp_dir().join("segno-tests");
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("segno-tests-{}-{n}", std::process::id()));
     Account { cache: folder.join("cache"), folder, server_id: "test".into(), user_id: "test".into() }
 }
 
@@ -574,7 +576,7 @@ async fn new_songs_in_the_queue_are_read_by_their_ids() {
     }
 }
 
-/// REQ-QUE-05: a menu needs no answer.
+/// REQ-QUE-05: a menu needs no answer; refreshed on `live.updated` queue changes in Connect v2.
 #[tokio::test]
 async fn the_list_of_queues_is_kept_current() {
     let (segno, _client, mut updates) = Segno::start().await;
@@ -589,20 +591,17 @@ async fn the_list_of_queues_is_kept_current() {
             break queues.iter().map(|queue| queue.id.clone()).collect::<Vec<_>>();
         }
     };
-    let event = |id: u32, kind: &str| {
-        Message::text(format!(
-            r#"{{"id":"{id}","type":"{kind}","serverTime":"2026-12-22T04:00:01Z","data":{{}}}}"#
-        ))
-    };
     let path = "queues?include=runs&limit=50";
     let request = segno.answer(path, "200 OK", "etag: one\r\n", &list(&["a"])).await;
     assert!(!request.contains("if-none-match"), "{request}");
     assert_eq!(shown(&mut updates).await, ["a"], "an empty queue is not listed");
-    socket.send(event(43, "queue.updated")).await.unwrap();
+    // A Connect v2 `live.updated` changing itemsVersion invalidates the debounced Earlier Queues cache.
+    socket.send(Message::text(live(43, 8))).await.unwrap();
     let request = segno.answer(path, "304 Not Modified", "", "").await;
     assert!(request.contains("if-none-match: one\r\n"), "{request}");
-    socket.send(event(44, "queue.created")).await.unwrap();
-    socket.send(event(45, "queue.updated")).await.unwrap();
+    // Switching to another queue also invalidates Earlier Queues.
+    let other_q = live(44, 1).replace(r#""id":"q_1""#, r#""id":"q_2""#);
+    socket.send(Message::text(other_q)).await.unwrap();
     let request = segno.answer(path, "200 OK", "etag: two\r\n", &list(&["b", "a"])).await;
     assert!(request.contains("if-none-match: one\r\n"), "{request}");
     assert_eq!(shown(&mut updates).await, ["b", "a"]);
@@ -1030,4 +1029,303 @@ async fn window_colors_of_a_cover() {
     let failed = client.library().window_colors("cv_err");
     segno.answer("covers/cv_err/window-colors", "503 Service Unavailable", "", "").await;
     assert_eq!(within(failed).await, Err(ReadError::NoAnswer));
+}
+
+/// Fake player that records every `Command` sent by `driver.rs` and lets tests inject `player::Event`s.
+struct FakePlayer {
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+}
+
+impl Player for FakePlayer {
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+}
+
+async fn start_with_player()
+-> (Segno, Client, Updates, tokio::sync::mpsc::UnboundedReceiver<Command>, segno_client::client::Tell) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = Http::new(&listener.local_addr().unwrap().to_string(), &device())
+        .unwrap()
+        .with_token(Secret::new("tok-1"));
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tell_tx, tell_rx) = std::sync::mpsc::channel();
+    let (client, updates) = Client::start(http, account(), Arc::new(SystemClock::default()), move |tell| {
+        let _ = tell_tx.send(tell);
+        Some(Box::new(FakePlayer { commands: cmd_tx }) as Box<dyn Player>)
+    })
+    .unwrap();
+    let tell = tell_rx.recv().unwrap();
+    (Segno { listener, silent: Mutex::default() }, client, updates, cmd_rx, tell)
+}
+
+async fn next_command(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Command {
+    loop {
+        match within(rx.recv()).await.unwrap() {
+            Command::Volume { .. } => {}
+            cmd => return cmd,
+        }
+    }
+}
+
+async fn next_post_command(segno: &Segno) -> (TcpStream, serde_json::Value) {
+    loop {
+        let mut socket = segno.connection().await;
+        let mut request = Vec::new();
+        loop {
+            assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
+            let text = String::from_utf8_lossy(&request);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+            let len = head
+                .to_lowercase()
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: ")?.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if body.len() >= len {
+                if head.starts_with("POST /api/v1/live/command ") {
+                    let json: serde_json::Value = serde_json::from_str(&body[..len]).unwrap();
+                    return (socket, json);
+                }
+                reply(socket, "503 No", "", "").await;
+                break;
+            }
+        }
+    }
+}
+
+fn live_json_active(
+    rev: u64,
+    song_id: &str,
+    entries: &str,
+    state: &str,
+    repeat: &str,
+    active: bool,
+) -> String {
+    let ap = if active {
+        r#"{"deviceId":"d","deviceName":"PC","expiresAt":"2026-12-22T04:01:10.000Z","activationKind":"play"}"#
+    } else {
+        "null"
+    };
+    format!(
+        r#"{{"liveRevision":{rev},"serverTime":"2026-12-22T04:00:00.100Z",
+        "queue":{{"id":"q_1","itemsVersion":{rev},"entries":{entries},
+        "playback":{{"entryId":"e_1","songId":"{song_id}","index":0,"positionMs":0,"playInstanceId":"pi_{rev}"}},
+        "positionMsAt":0,"state":"{state}","repeat":"{repeat}","version":{rev},
+        "now":{{"songId":"{song_id}","title":"Track","artistName":"Miles","albumId":"al_1","albumName":"Kind","durationMs":60000}}}},
+        "activePlayer":{ap},"devices":[]}}"#
+    )
+}
+
+/// I1 + M1: Headphone PauseHere stops immediately (no FadeOut) and ordinary Play recovers cleanly.
+#[tokio::test]
+async fn headphone_pause_here_stops_immediately_and_ordinary_play_recovers() {
+    let (segno, client, mut updates, mut cmds, _tell) = start_with_player().await;
+    let mut socket = segno.online(&mut updates).await;
+    let entries = r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"}]"#;
+    let playing = live_json_active(43, "so_1", entries, "playing", "off", true);
+    let q_songs = r#"{"id":"q_1","itemsVersion":43,"entries":[{"entryId":"e_1","songId":"so_1","albumId":"al_1"}],
+        "playback":{"entryId":"e_1","songId":"so_1","index":0,"positionMs":0,"playInstanceId":"pi_43"},
+        "positionMsAt":0,"state":"playing","version":43,
+        "songs":{"so_1":{"id":"so_1","title":"One","durationMs":60000,"replayGain":{"trackGainDb":-3.5}}}}"#;
+    // Start active playback here.
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"43","type":"live.updated","serverTime":"2026-12-22T04:00:00.200Z","data":{{"liveRevision":43,"serverTime":"2026-12-22T04:00:00.200Z","live":{playing}}}}}"#
+        )))
+        .await
+        .unwrap();
+    segno.answer("queues/q_1?include=songs", "200 OK", "", q_songs).await;
+    let Command::Load { current, .. } = next_command(&mut cmds).await else { panic!("expected Load") };
+    // I3: First song received real ReplayGain (-3.5 dB) instead of -9.0 dB fallback!
+    assert!((current.gain_db - (-3.5)).abs() < 0.01, "gain was {}", current.gain_db);
+
+    // Unplug headphones -> PauseHere -> immediate Stop (not FadeOut) + pause command.
+    client.press(Press::PauseHere);
+    assert!(matches!(next_command(&mut cmds).await, Command::Stop));
+    let (s, body) = next_post_command(&segno).await;
+    assert_eq!(body["action"], "pause");
+    let paused = live_json_active(44, "so_1", entries, "paused", "off", false);
+    reply(s, "200 OK", "", &format!(r#"{{"live":{paused}}}"#)).await;
+
+    // Reconnect headphones and press ordinary Play -> clears inhibition and starts playback cleanly!
+    client.press(Press::Play);
+    let (s, body) = next_post_command(&segno).await;
+    assert_eq!(body["action"], "play");
+    let playing2 = live_json_active(45, "so_1", entries, "playing", "off", true);
+    reply(s, "200 OK", "", &format!(r#"{{"live":{playing2}}}"#)).await;
+    assert!(matches!(next_command(&mut cmds).await, Command::Load { .. }));
+}
+
+/// I4: Adding to a new account with no live queue creates a queue first, then appends.
+#[tokio::test]
+async fn adding_without_live_queue_creates_one_first() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let (mut socket, _) = segno.accept().await;
+    socket.send(Message::text(HELLO)).await.unwrap();
+    let empty_live = r#"{"id":"42","type":"live.updated","serverTime":"2026-12-22T04:00:00.100Z",
+        "data":{"liveRevision":42,"serverTime":"2026-12-22T04:00:00.100Z",
+        "live":{"liveRevision":42,"serverTime":"2026-12-22T04:00:00.100Z","queue":null,"activePlayer":null,"devices":[]}}}"#;
+    socket.send(Message::text(empty_live)).await.unwrap();
+    assert!(matches!(next(&mut updates).await, Update::Connection(Connection::Online)));
+    assert!(matches!(next(&mut updates).await, Update::Live { .. }));
+
+    let pid = client.press(Press::Edit(Edit::Append(Songs::Ids(vec!["so_1".into()]))));
+    let (s1, cmd1) = next_post_command(&segno).await;
+    assert_eq!(cmd1["action"], "new_queue");
+    let created = r#"{"live":{"liveRevision":43,"serverTime":"2026-12-22T04:00:00.200Z",
+        "queue":{"id":"q_new","itemsVersion":1,"entries":[],"playback":null,"positionMsAt":0,"state":"paused","version":1},
+        "activePlayer":null,"devices":[]}}"#;
+    reply(s1, "200 OK", "", created).await;
+
+    let (s2, cmd2) = next_post_command(&segno).await;
+    assert_eq!(cmd2["action"], "edit_insert");
+    assert_eq!(cmd2["songIds"], serde_json::json!(["so_1"]));
+    reply(s2, "200 OK", "", r#"{"liveRevision":44}"#).await;
+    loop {
+        if let Update::Pressed { id, outcome } = next(&mut updates).await {
+            assert_eq!((id, outcome), (pid, segno_client::machine::lane::Outcome::Done));
+            break;
+        }
+    }
+}
+
+/// I7: 401 during album lookup completes the waiting press with GivenUp (never lost).
+#[tokio::test]
+async fn unauthorized_album_add_completes_press_outcome() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    let pid = client.press(Press::Edit(Edit::Append(Songs::Album("al_1".into()))));
+    segno.answer("albums/al_1?include=songs", "401 Unauthorized", "", REFUSED).await;
+    let mut got_press = false;
+    let mut got_signed_out = false;
+    while !got_press || !got_signed_out {
+        match next(&mut updates).await {
+            Update::Pressed { id, outcome } if id == pid => {
+                assert_eq!(outcome, segno_client::machine::lane::Outcome::GivenUp);
+                got_press = true;
+            }
+            Update::Connection(Connection::SignedOut) => got_signed_out = true,
+            _ => {}
+        }
+    }
+}
+
+/// I8: Rapid Pause then Play are serialized so Play cannot overtake Pause.
+#[tokio::test]
+async fn pause_and_play_are_serialized() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    client.press(Press::Pause);
+    client.press(Press::Play);
+    let (s1, cmd1) = next_post_command(&segno).await;
+    assert_eq!(cmd1["action"], "pause");
+    // Play must not be sent until Pause finishes.
+    assert!(tokio::time::timeout(Duration::from_millis(80), next_post_command(&segno)).await.is_err());
+    reply(s1, "200 OK", "", r#"{"liveRevision":43}"#).await;
+    let (s2, cmd2) = next_post_command(&segno).await;
+    assert_eq!(cmd2["action"], "play");
+    reply(s2, "200 OK", "", r#"{"liveRevision":44}"#).await;
+}
+
+/// I9 + I10: Buffering recovery republishes running anchor; Repeat One unplayable single track pauses cleanly.
+#[tokio::test]
+async fn buffering_recovery_and_repeat_one_unplayable() {
+    let (segno, _client, mut updates, mut cmds, tell) = start_with_player().await;
+    let mut socket = segno.online(&mut updates).await;
+    let entries = r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"}]"#;
+    let q_songs = r#"{"id":"q_1","itemsVersion":43,"entries":[{"entryId":"e_1","songId":"so_1","albumId":"al_1"}],
+        "playback":{"entryId":"e_1","songId":"so_1","index":0,"positionMs":0,"playInstanceId":"pi_43"},
+        "positionMsAt":0,"state":"playing","repeat":"one","version":43,
+        "songs":{"so_1":{"id":"so_1","title":"One","durationMs":60000}}}"#;
+    let playing = live_json_active(43, "so_1", entries, "playing", "one", true);
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"43","type":"live.updated","serverTime":"2026-12-22T04:00:00.200Z","data":{{"liveRevision":43,"serverTime":"2026-12-22T04:00:00.200Z","live":{playing}}}}}"#
+        )))
+        .await
+        .unwrap();
+    segno.answer("queues/q_1?include=songs", "200 OK", "", q_songs).await;
+    let Command::Load { current, .. } = next_command(&mut cmds).await else { panic!("expected Load") };
+    let start = current.start;
+    tell(segno_client::player::Event::Sounding(start));
+    tell(segno_client::player::Event::Waiting(start));
+    loop {
+        if let Update::Live { here: Some(h), .. } = next(&mut updates).await
+            && !h.place.running
+        {
+            break;
+        }
+    }
+    // I9: Place after Waiting republishes a running anchor.
+    tell(segno_client::player::Event::Place { start, ms: 5_000 });
+    loop {
+        if let Update::Live { here: Some(h), .. } = next(&mut updates).await
+            && h.place.running
+            && h.place.position_ms == 5_000
+        {
+            break;
+        }
+    }
+    // I10: Unplayable single track with Repeat One emits PlaybackFailed(Unplayable) and sends Pause.
+    tell(segno_client::player::Event::Failed {
+        start,
+        ms: 5_000,
+        reason: segno_client::player::Reason::Unplayable,
+    });
+    let (s, body) = next_post_command(&segno).await;
+    assert_eq!(body["action"], "pause");
+    let paused = live_json_active(44, "so_1", entries, "paused", "one", false);
+    reply(s, "200 OK", "", &format!(r#"{{"live":{paused}}}"#)).await;
+    loop {
+        if let Update::Notice(segno_client::machine::lane::Notice::PlaybackFailed(
+            segno_client::player::Reason::Unplayable,
+        )) = next(&mut updates).await
+        {
+            break;
+        }
+    }
+}
+
+/// I2: Gapless `Advanced(A, B)` racing with `SetNext(C)` reconciles cleanly and loads C.
+#[tokio::test]
+async fn gapless_advance_racing_set_next_reconciles() {
+    let (segno, _client, mut updates, mut cmds, tell) = start_with_player().await;
+    let mut socket = segno.online(&mut updates).await;
+    let entries_ab = r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_2","songId":"so_2","albumId":"al_1"}]"#;
+    let q_songs_ab = r#"{"id":"q_1","itemsVersion":43,"entries":[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_2","songId":"so_2","albumId":"al_1"}],
+        "playback":{"entryId":"e_1","songId":"so_1","index":0,"positionMs":0,"playInstanceId":"pi_43"},
+        "positionMsAt":0,"state":"playing","version":43,
+        "songs":{"so_1":{"id":"so_1","title":"A","durationMs":60000},"so_2":{"id":"so_2","title":"B","durationMs":60000}}}"#;
+    let live_ab = live_json_active(43, "so_1", entries_ab, "playing", "off", true);
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"43","type":"live.updated","serverTime":"2026-12-22T04:00:00.200Z","data":{{"liveRevision":43,"serverTime":"2026-12-22T04:00:00.200Z","live":{live_ab}}}}}"#
+        )))
+        .await
+        .unwrap();
+    segno.answer("queues/q_1?include=songs", "200 OK", "", q_songs_ab).await;
+    let Command::Load { current, next: Some(next_b), .. } = next_command(&mut cmds).await else {
+        panic!("expected Load with next B")
+    };
+    let (start_a, start_b) = (current.start, next_b.start);
+
+    // Replace B with C in the queue while A is ending.
+    let entries_ac = r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_3","songId":"so_3","albumId":"al_1"}]"#;
+    let live_ac = live_json_active(44, "so_1", entries_ac, "playing", "off", true);
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"44","type":"live.updated","serverTime":"2026-12-22T04:00:00.300Z","data":{{"liveRevision":44,"serverTime":"2026-12-22T04:00:00.300Z","live":{live_ac}}}}}"#
+        )))
+        .await
+        .unwrap();
+    let Command::SetNext(Some(next_c)) = next_command(&mut cmds).await else { panic!("expected SetNext(C)") };
+    assert_eq!(next_c.media.song(), Some("so_3"));
+    // mpv reports Advanced(A, B) BEFORE acknowledging SetNext(C)!
+    tell(segno_client::player::Event::Advanced { from: start_a, to: start_b });
+    tell(segno_client::player::Event::NextIs(Some(next_c.start)));
+    // Driver reconciles with core (which advances to e_3/so_3) and loads C instead of staying stuck on B!
+    let Command::Load { current: loaded_c, .. } = next_command(&mut cmds).await else {
+        panic!("expected reconciling Load(C)")
+    };
+    assert_eq!(loaded_c.media.song(), Some("so_3"));
 }

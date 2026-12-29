@@ -10,8 +10,8 @@ use std::{
 
 use segno_core::{
     api::{
-        ActivationKind, CommandResponse, Live as CoreLive, LiveCommand, PlaybackAck, Queue as CoreQueue,
-        QueueEntry, RepeatMode,
+        ActivationKind, CommandResponse, Live as CoreLive, LiveCommand, PlaybackAck, PlaybackPatch,
+        Queue as CoreQueue, QueueEntry, RepeatMode,
     },
     clock::Now as CoreNow,
     machine::{
@@ -36,6 +36,7 @@ use crate::{
     machine::{
         Facts, News, ReadId, Steady,
         adding::Adding,
+        edit::Edit,
         holder::Here,
         lane::{AddFailure, Notice, Outcome, Press, PressId, QueueList},
         link::{self, Connection, Link, Why},
@@ -59,11 +60,15 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(400);
 const LET_GO_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// How long the end waits for ratings that Segno has not answered yet, within the time above.
 const RATINGS_TIMEOUT: Duration = Duration::from_millis(500);
+/// Bounded wait for song metadata (ReplayGain + suffix) before starting an uncached first track (REQ-SND-03).
+const METADATA_WAIT_MS: u64 = 1_500;
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// After that the mistake comes back with every try.
 const MOST_RESTARTS: u32 = 3;
 /// Stop auto-skipping after this many consecutive unplayable tracks.
 const MAX_CONSECUTIVE_UNPLAYABLE: usize = 5;
+/// Maximum outstanding `SetNext` preloads remembered for mpv `Advanced`/`NextIs` reconciliation.
+const MAX_PRELOAD_HISTORY: usize = 4;
 
 pub enum Input {
     Connect,
@@ -87,6 +92,35 @@ pub enum Input {
     Quit(blocking::Sender<()>),
 }
 
+/// Metadata carried alongside one queued `POST /live/command` call.
+struct PendingCommand {
+    cmd: LiveCommand,
+    press_id: Option<PressId>,
+    disliked_album: Option<String>,
+    is_local_start: bool,
+    is_pause: bool,
+    is_create_queue: bool,
+    retry_move: Option<RetryMove>,
+}
+
+/// Context needed to retry an `Edit::Move` once after `409 version_conflict` (REQ-CON-10).
+#[derive(Clone)]
+struct RetryMove {
+    edit: Edit,
+    seen: QueueList,
+    captured: Option<Vec<String>>,
+}
+
+/// Deferred `Command::Load` waiting briefly for `QueueSongs` so ReplayGain is accurate on track 1 (REQ-SND-03).
+struct PendingLoad {
+    song_id: String,
+    position_ms: u64,
+    was_playing: bool,
+    why: player::Why,
+    was_local_start: bool,
+    deadline: Steady,
+}
+
 /// What an async HTTP request brought back.
 enum Answer {
     Live(Result<Box<CoreLive>, Error>),
@@ -95,16 +129,24 @@ enum Answer {
         result: Result<Box<CoreQueue>, Error>,
     },
     Command {
+        generation: u64,
         press_id: Option<PressId>,
         disliked_album: Option<String>,
+        is_pause: bool,
+        is_create_queue: bool,
+        retry_move: Option<RetryMove>,
         result: Result<CommandResponse, Error>,
     },
-    Playback(Result<PlaybackAck, Error>),
+    Playback {
+        generation: u64,
+        result: Result<PlaybackAck, Error>,
+    },
     PlaysUploaded {
         upload_id: u64,
         result: Result<Vec<String>, Error>,
     },
     SongsRead {
+        generation: u64,
         read: ReadId,
         ids: Result<Vec<String>, AddFailure>,
     },
@@ -143,15 +185,17 @@ impl Default for Settings {
 struct EngineTrack {
     next_start_id: u64,
     current: Option<(StartId, String /* song_id */, Gain)>,
-    preloaded: Option<(StartId, String /* entry_id */, String /* song_id */, Gain)>,
+    current_was_local_start: bool,
+    /// FIFO history of recently sent `SetNext` items so mpv `Advanced(from, old_next)` reconciles cleanly.
+    pending_preloads: VecDeque<(StartId, String /* entry_id */, String /* song_id */, Gain)>,
     /// Set when mpv gaplessly advanced to `song_id` before `segno-core` emitted `PlayNow`.
     just_advanced_to: Option<String>,
     pos_ms: u64,
     pos_at: Steady,
     sounding: bool,
     consecutive_unplayable: usize,
-    fade_next_stop: bool,
-    local_start_press: bool,
+    fade_next_stop: Option<bool>,
+    local_start_intent: bool,
 }
 
 impl EngineTrack {
@@ -160,9 +204,35 @@ impl EngineTrack {
         StartId(self.next_start_id)
     }
 
+    fn record_preload(&mut self, start: StartId, entry_id: String, song_id: String, gain: Gain) {
+        self.pending_preloads.push_back((start, entry_id, song_id, gain));
+        while self.pending_preloads.len() > MAX_PRELOAD_HISTORY {
+            self.pending_preloads.pop_front();
+        }
+    }
+
+    fn latest_preload(&self) -> Option<&(StartId, String, String, Gain)> {
+        self.pending_preloads.back()
+    }
+
+    fn ack_preload(&mut self, ack: Option<StartId>) {
+        if let Some(id) = ack
+            && let Some(pos) = self.pending_preloads.iter().position(|(s, _, _, _)| *s == id)
+        {
+            self.pending_preloads.drain(..pos);
+        }
+    }
+
+    fn take_preload(&mut self, target: StartId) -> Option<(StartId, String, String, Gain)> {
+        let pos = self.pending_preloads.iter().position(|(s, _, _, _)| *s == target)?;
+        self.pending_preloads.drain(..pos);
+        self.pending_preloads.pop_front()
+    }
+
     fn clear(&mut self) {
         self.current = None;
-        self.preloaded = None;
+        self.current_was_local_start = false;
+        self.pending_preloads.clear();
         self.just_advanced_to = None;
         self.sounding = false;
     }
@@ -182,8 +252,11 @@ struct Driver {
     device_id: String,
     policy: Policy,
     restarts: u32,
+    /// Bumped on sleep/sign-out/panic recovery so stale in-flight HTTP answers are discarded.
+    generation: u64,
     player: Option<Box<dyn Player>>,
     engine: EngineTrack,
+    pending_load: Option<PendingLoad>,
     online: bool,
     versions: Versions,
     server_reads: u64,
@@ -194,12 +267,25 @@ struct Driver {
     machine: CoreMachine,
     /// Last accepted desktop `LiveView` + its arrival timestamp for position anchoring.
     live_view: Option<(Arc<LiveView>, Steady)>,
+    /// Queue summary key `(id, items_version, finished, current_index)` for Earlier Queues invalidation (I6).
+    last_queue_summary: Option<(String, u64, bool, usize)>,
     last_event_id: Option<String>,
-    /// Pending `PressId`s waiting on `Effect::SendCommand` / HTTP answer.
+    /// Pending `PressId`s awaiting an outcome (`Update::Pressed`).
     open: BTreeSet<PressId>,
-    pending_cmd_meta: VecDeque<(Option<PressId>, Option<String>)>,
+    /// Pending command metadata attached to the next `CoreEffect::SendCommand`.
+    staged_cmd_meta: VecDeque<StagedMeta>,
+    /// Strict FIFO command serialization (I8).
+    cmd_in_flight: bool,
+    cmd_queue: VecDeque<PendingCommand>,
+    /// Latest-wins serialized playback patch queue (I8).
+    patch_in_flight: bool,
+    pending_patch: Option<PlaybackPatch>,
     /// Serializes queue edit commands in FIFO order (REQ-CON-10, REQ-CON-13).
     edit_in_flight: Option<PressId>,
+    /// Waiting for an initial `NewQueue` before draining the first edit on a new account (I4).
+    creating_queue: bool,
+    /// Waiting for fresh `GET /live` before retrying a conflicted `Edit::Move` once (I11).
+    conflict_retry: Option<(PressId, RetryMove)>,
     moving_to: Option<(PressId, String)>,
     updates: mpsc::UnboundedSender<Update>,
     push: Option<Push>,
@@ -207,6 +293,16 @@ struct Driver {
     answers: mpsc::UnboundedSender<Answer>,
     wall: GapWatch,
     segno: GapWatch,
+}
+
+#[derive(Default)]
+struct StagedMeta {
+    press_id: Option<PressId>,
+    disliked_album: Option<String>,
+    is_local_start: bool,
+    is_pause: bool,
+    is_create_queue: bool,
+    retry_move: Option<RetryMove>,
 }
 
 pub async fn run(
@@ -241,8 +337,10 @@ pub async fn run(
         device_id,
         policy,
         restarts: 0,
+        generation: 0,
         player,
         engine: EngineTrack::default(),
+        pending_load: None,
         online: false,
         versions: Versions::default(),
         server_reads: 0,
@@ -252,10 +350,17 @@ pub async fn run(
         link: Link::new(seed),
         machine,
         live_view: None,
+        last_queue_summary: None,
         last_event_id: None,
         open: BTreeSet::new(),
-        pending_cmd_meta: VecDeque::new(),
+        staged_cmd_meta: VecDeque::new(),
+        cmd_in_flight: false,
+        cmd_queue: VecDeque::new(),
+        patch_in_flight: false,
+        pending_patch: None,
         edit_in_flight: None,
+        creating_queue: false,
+        conflict_retry: None,
         moving_to: None,
         updates,
         push: None,
@@ -298,7 +403,7 @@ pub async fn run(
                 }
                 Some(Input::Unauthorized) => driver.unauthorized(),
                 Some(Input::Sleep(done)) => {
-                    driver.begin_let_go(Some(done));
+                    driver.begin_let_go(Some(done), false);
                 }
                 Some(Input::Quit(done)) => {
                     driver.quit(&mut answers).await;
@@ -330,10 +435,15 @@ impl Driver {
     }
 
     fn next_wake(&self, now: Steady) -> Option<Steady> {
-        match (self.link.next_time(now), self.machine_wake_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        let mut wake: Option<Steady> = None;
+        for candidate in
+            [self.link.next_time(now), self.machine_wake_at, self.pending_load.as_ref().map(|p| p.deadline)]
+                .into_iter()
+                .flatten()
+        {
+            wake = Some(wake.map_or(candidate, |cur| cur.min(candidate)));
         }
+        wake
     }
 
     fn check_late_timer(&mut self) {
@@ -345,8 +455,33 @@ impl Driver {
         }
     }
 
+    /// Cancels all waiting edits, queued commands, and open presses as `GivenUp`, invalidating stale HTTP answers.
+    fn cancel_pending_presses(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        for dropped in self.adding.clear() {
+            self.finish_press(dropped, Outcome::GivenUp);
+        }
+        self.staged_cmd_meta.clear();
+        self.cmd_queue.clear();
+        self.cmd_in_flight = false;
+        self.patch_in_flight = false;
+        self.pending_patch = None;
+        self.edit_in_flight = None;
+        self.creating_queue = false;
+        self.conflict_retry = None;
+        self.moving_to = None;
+        self.pause_in_flight = 0;
+        self.engine.local_start_intent = false;
+        self.pending_load = None;
+        for id in std::mem::take(&mut self.open) {
+            self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
+        }
+    }
+
     fn slept(&mut self) {
         tracing::info!("this computer stood still for a while");
+        self.engine.fade_next_stop = Some(false);
+        self.cancel_pending_presses();
         self.handle_core(CoreEvent::Slept);
         self.handle_link(link::Event::Woke);
     }
@@ -394,14 +529,22 @@ impl Driver {
         }
     }
 
-    fn press_core(&mut self, cmd: LiveCommand, press_id: Option<PressId>, disliked_album: Option<String>) {
+    fn press_core(&mut self, cmd: LiveCommand, meta: StagedMeta) {
+        let press_id = meta.press_id;
         let now = self.core_now();
         let result = catch_unwind(AssertUnwindSafe(|| self.machine.press(now, cmd)));
         match result {
             Ok(effects) => {
                 let sent_command = effects.iter().any(|e| matches!(e, CoreEffect::SendCommand(_)));
                 if sent_command {
-                    self.pending_cmd_meta.push_back((press_id, disliked_album));
+                    self.staged_cmd_meta.push_back(meta);
+                } else {
+                    if meta.is_local_start {
+                        self.engine.local_start_intent = false;
+                    }
+                    if meta.is_pause && self.pause_in_flight > 0 {
+                        self.pause_in_flight -= 1;
+                    }
                 }
                 self.run_core_effects(effects);
                 if !sent_command && let Some(id) = press_id {
@@ -418,6 +561,15 @@ impl Driver {
     }
 
     fn run_core_effects(&mut self, effects: Vec<CoreEffect>) {
+        // Note whether a `LiveChanged` in this same batch indicates a pause (for smooth FadeOut vs instant Stop).
+        let live_paused = effects.iter().any(|e| {
+            matches!(
+                e,
+                CoreEffect::LiveChanged(live)
+                    if live.active_player.is_none()
+                        && live.queue.as_ref().is_some_and(|q| q.state == segno_core::api::QueueState::Paused)
+            )
+        });
         for effect in effects {
             match effect {
                 CoreEffect::OpenWs => {
@@ -439,19 +591,21 @@ impl Driver {
                     });
                 }
                 CoreEffect::SendCommand(cmd) => {
-                    let (press_id, disliked_album) =
-                        self.pending_cmd_meta.pop_front().unwrap_or((None, None));
-                    tracing::info!(?press_id, ?cmd, "send live command");
-                    self.ask(async move |http| {
-                        let result = http.post::<CommandResponse>("live/command", &cmd).await;
-                        Some(Answer::Command { press_id, disliked_album, result })
+                    let meta = self.staged_cmd_meta.pop_front().unwrap_or_default();
+                    self.cmd_queue.push_back(PendingCommand {
+                        cmd,
+                        press_id: meta.press_id,
+                        disliked_album: meta.disliked_album,
+                        is_local_start: meta.is_local_start,
+                        is_pause: meta.is_pause,
+                        is_create_queue: meta.is_create_queue,
+                        retry_move: meta.retry_move,
                     });
+                    self.drain_commands();
                 }
                 CoreEffect::SendPlayback(patch) => {
-                    self.ask(async move |http| {
-                        let result = http.patch::<PlaybackAck>("live/playback", &patch).await;
-                        Some(Answer::Playback(result))
-                    });
+                    self.pending_patch = Some(patch);
+                    self.drain_patch();
                 }
                 CoreEffect::UploadPlays { upload_id, plays } => {
                     self.ask(async move |http| {
@@ -473,7 +627,7 @@ impl Driver {
                     // Window accent colours are managed by `self.colours` to preserve `Showing::Loading`
                     // and `Cover.generated` semantics across desktop UIs.
                 }
-                CoreEffect::Engine(cmd) => self.apply_engine_command(cmd),
+                CoreEffect::Engine(cmd) => self.apply_engine_command(cmd, live_paused),
                 CoreEffect::LiveChanged(live) => self.on_live_changed(&live),
                 CoreEffect::WakeAt(steady) => {
                     self.machine_wake_at = Some(Steady::from_core(steady));
@@ -486,22 +640,61 @@ impl Driver {
         self.check_let_go_done();
     }
 
+    fn drain_commands(&mut self) {
+        if self.cmd_in_flight {
+            return;
+        }
+        let Some(next) = self.cmd_queue.pop_front() else {
+            return;
+        };
+        self.cmd_in_flight = true;
+        if next.is_local_start {
+            self.engine.local_start_intent = true;
+        }
+        let generation = self.generation;
+        let PendingCommand { cmd, press_id, disliked_album, is_pause, is_create_queue, retry_move, .. } =
+            next;
+        tracing::info!(?press_id, ?cmd, "send live command");
+        self.ask(async move |http| {
+            let result = http.post::<CommandResponse>("live/command", &cmd).await;
+            Some(Answer::Command {
+                generation,
+                press_id,
+                disliked_album,
+                is_pause,
+                is_create_queue,
+                retry_move,
+                result,
+            })
+        });
+    }
+
+    fn drain_patch(&mut self) {
+        if self.patch_in_flight {
+            return;
+        }
+        let Some(patch) = self.pending_patch.take() else {
+            return;
+        };
+        self.patch_in_flight = true;
+        let generation = self.generation;
+        self.ask(async move |http| {
+            let result = http.patch::<PlaybackAck>("live/playback", &patch).await;
+            Some(Answer::Playback { generation, result })
+        });
+    }
+
     fn recover_from_panic(&mut self) {
         self.restarts += 1;
         tracing::error!(restarts = self.restarts, "the machine failed and starts again");
         self.engine.clear();
         self.sound(Command::Stop);
         self.push = None;
-        self.pending_cmd_meta.clear();
-        self.edit_in_flight = None;
-        self.moving_to = None;
+        self.cancel_pending_presses();
         self.machine =
             CoreMachine::new(self.device_id.clone(), self.policy, uuid::Uuid::new_v4().into_bytes());
         self.machine.plays.restore_outbox(self.play_store.load());
         self.publish(Update::Notice(Notice::Internal));
-        for id in std::mem::take(&mut self.open) {
-            self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
-        }
         if self.restarts > MOST_RESTARTS {
             self.publish(Update::Connection(Connection::Unreachable(Why::ServerError)));
             return;
@@ -517,6 +710,7 @@ impl Driver {
     }
 
     fn on_live_changed(&mut self, core_live: &CoreLive) {
+        let now = self.clock.steady();
         let cached = core_live.queue.as_ref().and_then(|q| self.machine.entries_for(&q.id));
         let mut view = LiveView::from_core(core_live, cached);
         // If the live queue changed, drop queued adds that targeted the previous queue's positions.
@@ -525,18 +719,32 @@ impl Driver {
                 self.finish_press(dropped, Outcome::GivenUp);
             }
         }
+        // Invalidate Earlier Queues cache when the live queue's identity, items, finished state, or track changes (I6).
+        let summary_key =
+            view.queue.as_ref().map(|q| (q.id.clone(), q.items_version, q.finished, q.current_index));
+        if summary_key != self.last_queue_summary {
+            let had_prev = self.last_queue_summary.is_some();
+            self.last_queue_summary = summary_key;
+            if had_prev && self.online {
+                self.queues.changed(now);
+            }
+        }
         // Apply optimistic pending album rating onto `now`.
-        if let Some(now) = view.queue.as_mut().and_then(|q| q.now.as_mut())
-            && let Some(album_id) = now.album_id.as_deref()
+        if let Some(now_block) = view.queue.as_mut().and_then(|q| q.now.as_mut())
+            && let Some(album_id) = now_block.album_id.as_deref()
             && let Some(rating) = self.ratings.pending(album_id)
         {
-            now.album_rating = rating;
+            now_block.album_rating = rating;
         }
         let view = Arc::new(view);
-        self.live_view = Some((view.clone(), self.clock.steady()));
+        self.live_view = Some((view.clone(), now));
         self.publish_live();
         self.follow(&view);
         self.sync_next_preload();
+        // If a conflicted Edit::Move was waiting for a fresh live view, retry it once now (I11).
+        if let Some((id, retry)) = self.conflict_retry.take() {
+            self.retry_conflicted_move(id, retry);
+        }
     }
 
     fn publish_live(&self) {
@@ -621,21 +829,19 @@ impl Driver {
         }
 
         if let Press::PauseHere = press {
-            self.engine.fade_next_stop = true;
+            // REQ-SND-09: headphone disconnect stops immediately without fading out.
+            self.engine.fade_next_stop = Some(false);
             self.handle_core(CoreEvent::PauseHere);
             self.finish_press(id, Outcome::Done);
             return;
         }
 
-        // Queue edits are serialized in FIFO order (REQ-CON-10, REQ-CON-13), resolving albums/discs/playlists first.
+        // Queue edits are serialized in FIFO order (REQ-CON-10, REQ-CON-13), capturing exact entryIds at press time (I11).
         if let Press::Edit(edit) = press {
-            let seen = self
-                .live_view
-                .as_ref()
-                .and_then(|(v, _)| v.queue.as_ref())
-                .map(QueueList::of)
-                .unwrap_or_default();
-            self.adding.add(id, edit, seen);
+            let queue = self.live_view.as_ref().and_then(|(v, _)| v.queue.as_ref());
+            let seen = queue.map(QueueList::of).unwrap_or_default();
+            let captured = commands::capture_entry_ids(&edit, queue);
+            self.adding.add(id, edit, seen, captured);
             self.pump_adding();
             return;
         }
@@ -644,48 +850,46 @@ impl Driver {
     }
 
     fn pump_adding(&mut self) {
+        let generation = self.generation;
         for (read, of) in self.adding.reads() {
             let library = self.library.clone();
             self.ask(async move |_| {
                 Some(match library.song_ids(&of).await {
-                    Ok(ids) => Answer::SongsRead { read, ids: Ok(ids) },
+                    Ok(ids) => Answer::SongsRead { generation, read, ids: Ok(ids) },
                     Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
-                    Err(error) => {
-                        Answer::SongsRead { read, ids: Err(library::ReadError::from(error).into()) }
-                    }
+                    Err(error) => Answer::SongsRead {
+                        generation,
+                        read,
+                        ids: Err(library::ReadError::from(error).into()),
+                    },
                 })
             });
         }
+        // I4: On a new account with no live queue yet, create one before sending the first addition.
+        if self.edit_in_flight.is_none()
+            && !self.creating_queue
+            && self.adding.has_ready()
+            && self.live_view.as_ref().and_then(|(v, _)| v.queue.as_ref()).is_none()
+        {
+            self.creating_queue = true;
+            let cmd = LiveCommand::NewQueue {
+                name: None,
+                song_ids: None,
+                index: None,
+                position_ms: None,
+                target_here: false,
+                target: None,
+            };
+            self.press_core(cmd, StagedMeta { is_create_queue: true, ..StagedMeta::default() });
+            return;
+        }
         while self.edit_in_flight.is_none()
+            && !self.creating_queue
             && let Some((id, next)) = self.adding.next()
         {
             match next {
-                Ok((edit, seen)) => {
-                    let relocated = if edit.has_place() {
-                        let current = self
-                            .live_view
-                            .as_ref()
-                            .and_then(|(v, _)| v.queue.as_ref())
-                            .map(QueueList::of)
-                            .unwrap_or_default();
-                        if seen.items == current.items && seen.is_of(&current.queue_id) {
-                            Some(edit)
-                        } else {
-                            seen.again(&edit, &current)
-                        }
-                    } else {
-                        Some(edit)
-                    };
-                    match relocated {
-                        Some(edit) => {
-                            self.edit_in_flight = Some(id);
-                            self.dispatch_press(id, Press::Edit(edit));
-                        }
-                        None => {
-                            self.publish(Update::Notice(Notice::QueueChanged));
-                            self.finish_press(id, Outcome::Failed);
-                        }
-                    }
+                Ok((edit, seen, captured)) => {
+                    self.dispatch_edit(id, edit, seen, captured, true);
                 }
                 Err(why) => {
                     self.publish(Update::Notice(Notice::NotAdded(why)));
@@ -695,30 +899,101 @@ impl Driver {
         }
     }
 
-    fn dispatch_press(&mut self, id: PressId, press: Press) {
+    fn dispatch_edit(
+        &mut self,
+        id: PressId,
+        edit: Edit,
+        seen: QueueList,
+        captured: Option<Vec<String>>,
+        allow_conflict_retry: bool,
+    ) {
         let queue = self.live_view.as_ref().and_then(|(v, _)| v.queue.as_ref());
+        let relocated = if edit.has_place() && captured.is_none() {
+            let current = queue.map(QueueList::of).unwrap_or_default();
+            if seen.items == current.items && seen.is_of(&current.queue_id) {
+                Some(edit.clone())
+            } else {
+                seen.again(&edit, &current)
+            }
+        } else if let Edit::Move { .. } = &edit {
+            // Recompute target gap `to` if the queue changed while waiting, while keeping captured entryIds.
+            let current = queue.map(QueueList::of).unwrap_or_default();
+            if seen.items == current.items && seen.is_of(&current.queue_id) {
+                Some(edit.clone())
+            } else {
+                seen.again(&edit, &current).or_else(|| Some(edit.clone()))
+            }
+        } else {
+            Some(edit.clone())
+        };
+        let Some(relocated) = relocated else {
+            self.publish(Update::Notice(Notice::QueueChanged));
+            self.finish_press(id, Outcome::Failed);
+            return;
+        };
+        match commands::edit_command(&relocated, queue, captured.as_deref()) {
+            Ok(cmd) => {
+                self.edit_in_flight = Some(id);
+                let retry_move = (allow_conflict_retry && matches!(edit, Edit::Move { .. }))
+                    .then_some(RetryMove { edit, seen, captured });
+                self.press_core(cmd, StagedMeta { press_id: Some(id), retry_move, ..StagedMeta::default() });
+            }
+            Err(notice) => {
+                self.publish(Update::Notice(notice));
+                self.finish_press(id, Outcome::Failed);
+            }
+        }
+    }
+
+    fn retry_conflicted_move(&mut self, id: PressId, retry: RetryMove) {
+        if !self.open.contains(&id) {
+            return;
+        }
+        self.dispatch_edit(id, retry.edit, retry.seen, retry.captured, false);
+    }
+
+    fn dispatch_press(&mut self, id: PressId, press: Press) {
+        let view = self.live_view.as_ref().map(|(v, _)| v.as_ref());
+        let queue = view.and_then(|v| v.queue.as_ref());
         let disliked_album = match &press {
             Press::Dislike { album_id } => {
                 album_id.clone().or_else(|| queue.and_then(|q| q.now.as_ref()?.album_id.clone()))
             }
             _ => None,
         };
-        if matches!(press, Press::Pause) {
-            self.engine.fade_next_stop = true;
+        let is_pause = matches!(press, Press::Pause);
+        if is_pause {
+            // REQ-SND-08: explicit pause fades smoothly.
+            self.engine.fade_next_stop = Some(true);
         }
-        if matches!(
+        let is_local_start = matches!(
             press,
             Press::Play | Press::PlayHere | Press::Load { .. } | Press::Switch { .. } | Press::Jump { .. }
-        ) {
-            self.engine.local_start_press = true;
+        );
+        // I1: Explicit user playback action in the app clears prior headphone inhibition without altering remote routing.
+        if is_local_start {
+            self.machine.output_inhibited = false;
         }
         if let Press::Transfer { device_id } = &press {
+            if device_id == &self.device_id {
+                self.machine.output_inhibited = false;
+            }
             self.moving_to = Some((id, device_id.clone()));
             self.publish_live();
         }
 
-        match commands::to_live_command(&press, queue) {
-            Ok(Some(cmd)) => self.press_core(cmd, Some(id), disliked_album),
+        let can_play = self.player.is_some();
+        match commands::to_live_command(&press, view, can_play, &self.device_id) {
+            Ok(Some(cmd)) => self.press_core(
+                cmd,
+                StagedMeta {
+                    press_id: Some(id),
+                    disliked_album,
+                    is_local_start,
+                    is_pause,
+                    ..StagedMeta::default()
+                },
+            ),
             Ok(None) => self.finish_press(id, Outcome::Done),
             Err(notice) => {
                 self.publish(Update::Notice(notice));
@@ -758,10 +1033,22 @@ impl Driver {
             }
             player::Event::Place { start, ms } => {
                 if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    let was_waiting = !self.engine.sounding;
+                    let expected = Anchor {
+                        position_ms: self.engine.pos_ms,
+                        at: self.engine.pos_at,
+                        running: self.engine.sounding,
+                        duration_ms: 0,
+                    }
+                    .position(now);
                     self.engine.pos_ms = ms;
                     self.engine.pos_at = now;
                     self.engine.sounding = true;
                     self.handle_core(CoreEvent::EnginePosition(ms));
+                    // I9: Republish running anchor when recovering from buffering or on noticeable drift.
+                    if was_waiting || expected.abs_diff(ms) >= 1_000 {
+                        self.publish_live();
+                    }
                 }
             }
             player::Event::Waiting(start) => {
@@ -771,13 +1058,16 @@ impl Driver {
                     self.publish_live();
                 }
             }
-            player::Event::NextIs(_) => {}
+            player::Event::NextIs(ack) => {
+                self.engine.ack_preload(ack);
+            }
             player::Event::Advanced { from, to } => {
+                // I2: Match `to` across recent preloads so a raced `SetNext` never desynchronizes mpv & core.
                 if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == from)
-                    && let Some((pre_start, _, next_song_id, next_gain)) = self.engine.preloaded.take()
-                    && pre_start == to
+                    && let Some((_, _, next_song_id, next_gain)) = self.engine.take_preload(to)
                 {
                     self.engine.current = Some((to, next_song_id.clone(), next_gain));
+                    self.engine.current_was_local_start = false;
                     self.engine.just_advanced_to = Some(next_song_id);
                     self.engine.pos_ms = 0;
                     self.engine.pos_at = now;
@@ -798,36 +1088,48 @@ impl Driver {
                 let Some((_, song_id, _)) = self.engine.current.take_if(|(s, _, _)| *s == start) else {
                     return;
                 };
-                self.engine.preloaded = None;
+                self.engine.pending_preloads.clear();
                 self.engine.sounding = false;
                 if reason == Reason::Unplayable {
                     self.engine.consecutive_unplayable += 1;
+                    // I10: Use explicit Next semantics so Repeat One on a corrupt song does not loop forever.
                     let can_skip = self.engine.consecutive_unplayable < MAX_CONSECUTIVE_UNPLAYABLE
-                        && self.next_entry_for_active().is_some();
+                        && self.next_skip_entry().is_some();
                     if can_skip {
                         let title = self.songs.get(&song_id).map(|s| s.title.clone()).unwrap_or_default();
                         self.publish(Update::Notice(Notice::Skipped { title }));
-                        self.press_core(LiveCommand::Next, None, None);
+                        self.press_core(LiveCommand::Next, StagedMeta::default());
                     } else {
                         self.publish(Update::Notice(Notice::PlaybackFailed(Reason::Unplayable)));
-                        self.handle_core(CoreEvent::PauseHere);
+                        self.release_playback_without_inhibiting();
                     }
                 } else {
                     self.publish(Update::Notice(Notice::PlaybackFailed(reason)));
-                    self.handle_core(CoreEvent::PauseHere);
+                    self.release_playback_without_inhibiting();
                 }
             }
             player::Event::Busy(start) => {
                 if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    let was_local = self.engine.current_was_local_start;
                     self.engine.clear();
-                    self.publish(Update::Notice(Notice::DidNotStart));
-                    self.handle_core(CoreEvent::PauseHere);
+                    // REQ-PLY-16 / FB-PLY-04: silent refusal on remote starts when player is busy.
+                    if was_local {
+                        self.publish(Update::Notice(Notice::DidNotStart));
+                    }
+                    self.release_playback_without_inhibiting();
                 }
             }
         }
     }
 
-    fn apply_engine_command(&mut self, cmd: EngineCommand) {
+    /// Stops playback and releases active player on the server WITHOUT setting headphone `output_inhibited` (I1).
+    fn release_playback_without_inhibiting(&mut self) {
+        self.pending_load = None;
+        self.engine.fade_next_stop = Some(false);
+        self.press_core(LiveCommand::Pause, StagedMeta { is_pause: true, ..StagedMeta::default() });
+    }
+
+    fn apply_engine_command(&mut self, cmd: EngineCommand, live_paused: bool) {
         let now = self.clock.steady();
         match cmd {
             EngineCommand::PlayNow { song_id, position_ms } => {
@@ -835,49 +1137,47 @@ impl Driver {
                 if position_ms == 0
                     && self.engine.just_advanced_to.take().as_deref() == Some(song_id.as_str())
                 {
+                    self.pending_load = None;
                     self.sync_next_preload();
                     self.publish_live();
                     return;
                 }
                 self.engine.just_advanced_to = None;
                 let was_playing = self.engine.current.is_some();
-                let gain = self.gain_for_active(&song_id);
-                let start = self.engine.alloc_start();
-                let current_item = self.make_item(start, &song_id, gain);
-                let next_entry = self.next_entry_for_active();
-                let next_item = next_entry.map(|(entry_id, next_song_id, next_gain)| {
-                    let next_start = self.engine.alloc_start();
-                    self.engine.preloaded = Some((next_start, entry_id, next_song_id.clone(), next_gain));
-                    self.make_item(next_start, &next_song_id, next_gain)
-                });
-                if next_item.is_none() {
-                    self.engine.preloaded = None;
+                let was_local_start = std::mem::take(&mut self.engine.local_start_intent);
+                let why = self.start_why(was_playing, was_local_start);
+                self.engine.fade_next_stop = None;
+
+                // I3: If song metadata (ReplayGain + suffix) is not yet fetched for an uncached queue,
+                // start fetching immediately and hold `Command::Load` briefly (up to METADATA_WAIT_MS).
+                if self.songs.get(&song_id).is_none() && self.ensure_queue_songs_fetching() {
+                    self.pending_load = Some(PendingLoad {
+                        song_id,
+                        position_ms,
+                        was_playing,
+                        why,
+                        was_local_start,
+                        deadline: Steady(now.0.saturating_add(METADATA_WAIT_MS)),
+                    });
+                    return;
                 }
-                let why = self.start_why(was_playing);
-                self.engine.local_start_press = false;
-                self.engine.fade_next_stop = false;
-                let fades_in = position_ms > 0 && !was_playing;
-                self.engine.current = Some((start, song_id, gain));
-                self.engine.pos_ms = position_ms;
-                self.engine.pos_at = now;
-                self.engine.sounding = false;
-                self.sound(Command::Load {
-                    current: current_item,
-                    next: next_item,
-                    at_ms: position_ms,
-                    fades_in,
-                    why,
-                });
-                self.publish_live();
+                self.issue_load(song_id, position_ms, was_playing, why, was_local_start);
             }
             EngineCommand::Seek { position_ms } => {
+                if let Some(pending) = &mut self.pending_load {
+                    pending.position_ms = position_ms;
+                    return;
+                }
                 self.engine.pos_ms = position_ms;
                 self.engine.pos_at = now;
                 self.sound(Command::Seek { ms: position_ms });
                 self.publish_live();
             }
             EngineCommand::Stop => {
-                let fade = std::mem::take(&mut self.engine.fade_next_stop);
+                self.pending_load = None;
+                self.engine.local_start_intent = false;
+                // M1: Use smooth FadeOut for explicit/remote pauses (REQ-SND-08); instant Stop for headphone/sleep/takeover (REQ-SND-09).
+                let fade = self.engine.fade_next_stop.take().unwrap_or(live_paused);
                 self.engine.clear();
                 self.sound(if fade { Command::FadeOut } else { Command::Stop });
                 self.publish_live();
@@ -885,8 +1185,72 @@ impl Driver {
         }
     }
 
-    fn start_why(&self, was_playing: bool) -> player::Why {
-        if self.engine.local_start_press {
+    fn issue_load(
+        &mut self,
+        song_id: String,
+        position_ms: u64,
+        was_playing: bool,
+        why: player::Why,
+        was_local_start: bool,
+    ) {
+        let now = self.clock.steady();
+        let gain = self.gain_for_active(&song_id);
+        let start = self.engine.alloc_start();
+        let current_item = self.make_item(start, &song_id, gain);
+        self.engine.pending_preloads.clear();
+        let next_entry = self.next_preload_entry();
+        let next_item = next_entry.map(|(entry_id, next_song_id, next_gain)| {
+            let next_start = self.engine.alloc_start();
+            self.engine.record_preload(next_start, entry_id, next_song_id.clone(), next_gain);
+            self.make_item(next_start, &next_song_id, next_gain)
+        });
+        let fades_in = position_ms > 0 && !was_playing;
+        self.engine.current = Some((start, song_id, gain));
+        self.engine.current_was_local_start = was_local_start;
+        self.engine.pos_ms = position_ms;
+        self.engine.pos_at = now;
+        self.engine.sounding = false;
+        self.sound(Command::Load {
+            current: current_item,
+            next: next_item,
+            at_ms: position_ms,
+            fades_in,
+            why,
+        });
+        self.publish_live();
+    }
+
+    fn flush_pending_load(&mut self) {
+        if let Some(pending) = self.pending_load.take() {
+            self.issue_load(
+                pending.song_id,
+                pending.position_ms,
+                pending.was_playing,
+                pending.why,
+                pending.was_local_start,
+            );
+        }
+    }
+
+    /// Ensures `QueueSongs` has kicked off a fetch for the current active queue if not already reading.
+    fn ensure_queue_songs_fetching(&mut self) -> bool {
+        if let Some(core_live) = self.machine.current_live()
+            && let Some(core_q) = core_live.queue.as_ref()
+        {
+            let cached = self.machine.entries_for(&core_q.id);
+            let queue = crate::api::Queue::from_core(core_q, cached);
+            if !queue.items.is_empty() {
+                if let Some(read) = self.songs.needs(&queue) {
+                    self.start_songs_read(&queue.id, read);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn start_why(&self, was_playing: bool, was_local_start: bool) -> player::Why {
+        if was_local_start {
             return player::Why::Pressed;
         }
         if let Some(ap) = self.machine.current_live().and_then(|l| l.active_player.as_ref())
@@ -921,7 +1285,8 @@ impl Driver {
         list::gain_for_song(self.songs.get(song_id))
     }
 
-    fn next_entry_for_active(&self) -> Option<(String, String, Gain)> {
+    /// Automatic gapless successor (Repeat One repeats the current entry).
+    fn next_preload_entry(&self) -> Option<(String, String, Gain)> {
         let PlaybackMode::OnlineActive(active) = &self.machine.mode else {
             return None;
         };
@@ -938,13 +1303,31 @@ impl Driver {
         Some((next.entry_id.clone(), next.song_id.clone(), gain))
     }
 
+    /// Explicit Next successor for unplayable-track skipping (never returns the same failing entry under Repeat One, I10).
+    fn next_skip_entry(&self) -> Option<(String, String)> {
+        let PlaybackMode::OnlineActive(active) = &self.machine.mode else {
+            return None;
+        };
+        let entries = self.machine.entries_for(&active.queue_id)?;
+        let cur = entries.iter().position(|e| e.entry_id == active.playback.entry_id)?;
+        let next_idx = if cur + 1 < entries.len() {
+            cur + 1
+        } else if active.repeat == RepeatMode::All && entries.len() > 1 {
+            0
+        } else {
+            return None;
+        };
+        let next = entries.get(next_idx)?;
+        (next.entry_id != active.playback.entry_id).then(|| (next.entry_id.clone(), next.song_id.clone()))
+    }
+
     /// Keeps mpv's gapless next item aligned with the live queue and repeat mode.
     fn sync_next_preload(&mut self) {
         if self.engine.current.is_none() {
             return;
         }
-        let wanted = self.next_entry_for_active();
-        let already_matches = match (&self.engine.preloaded, &wanted) {
+        let wanted = self.next_preload_entry();
+        let already_matches = match (self.engine.latest_preload(), &wanted) {
             (Some((_, cur_eid, cur_sid, cur_gain)), Some((want_eid, want_sid, want_gain))) => {
                 cur_eid == want_eid && cur_sid == want_sid && (cur_gain.db - want_gain.db).abs() < 0.01
             }
@@ -958,11 +1341,10 @@ impl Driver {
             Some((entry_id, song_id, gain)) => {
                 let start = self.engine.alloc_start();
                 let item = self.make_item(start, &song_id, gain);
-                self.engine.preloaded = Some((start, entry_id, song_id, gain));
+                self.engine.record_preload(start, entry_id, song_id, gain);
                 self.sound(Command::SetNext(Some(item)));
             }
             None => {
-                self.engine.preloaded = None;
                 self.sound(Command::SetNext(None));
             }
         }
@@ -975,8 +1357,12 @@ impl Driver {
         let Some((queue, read)) = queue.and_then(|queue| Some((queue, self.songs.needs(queue)?))) else {
             return;
         };
+        self.start_songs_read(&queue.id, read);
+    }
+
+    fn start_songs_read(&self, queue_id: &str, read: Read) {
         let path = match &read {
-            Read::Queue => format!("queues/{}?include=songs", crate::http::segment(&queue.id)),
+            Read::Queue => format!("queues/{}?include=songs", crate::http::segment(queue_id)),
             Read::Songs(ids) => {
                 let encoded: Vec<_> = ids.iter().map(|id| crate::http::segment(id)).collect();
                 format!("songs?ids={}", encoded.join(","))
@@ -1089,6 +1475,7 @@ impl Driver {
 
     fn unauthorized(&mut self) {
         self.push = None;
+        self.cancel_pending_presses();
         self.handle_core(CoreEvent::SignOut);
         self.handle_link(link::Event::Unauthorized);
     }
@@ -1185,18 +1572,44 @@ impl Driver {
             Answer::Live(result) => {
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::LiveFetched(mapped));
+                // If a conflicted move was waiting on a live fetch that failed, fail it cleanly.
+                if self.conflict_retry.is_some()
+                    && let Some((id, _)) = self.conflict_retry.take()
+                {
+                    self.publish(Update::Notice(Notice::QueueChanged));
+                    self.finish_press(id, Outcome::Failed);
+                }
             }
             Answer::Queue { queue_id, result } => {
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::QueueFetched { queue_id, result: mapped });
             }
-            Answer::Command { press_id, disliked_album, result } => {
-                if press_id.is_none() && self.pause_in_flight > 0 {
+            Answer::Command {
+                generation,
+                press_id,
+                disliked_album,
+                is_pause,
+                is_create_queue,
+                retry_move,
+                result,
+            } => {
+                if generation != self.generation {
+                    return;
+                }
+                self.cmd_in_flight = false;
+                if is_pause && self.pause_in_flight > 0 {
                     self.pause_in_flight -= 1;
+                }
+                if is_create_queue {
+                    self.creating_queue = false;
                 }
                 match result {
                     Ok(resp) => {
                         self.handle_core(CoreEvent::CommandAnswered(Ok(resp)));
+                        // Clear local_start_intent if command did not result in local playback (M2).
+                        if !matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) {
+                            self.engine.local_start_intent = false;
+                        }
                         if let Some(album_id) = disliked_album {
                             self.publish(Update::Notice(Notice::Disliked { album_id }));
                         }
@@ -1205,9 +1618,17 @@ impl Driver {
                         }
                     }
                     Err(err) => {
+                        self.engine.local_start_intent = false;
                         let api_err = err.to_api_error();
                         self.handle_core(CoreEvent::CommandAnswered(Err(api_err)));
-                        if let Some(id) = press_id {
+                        // I11: Retry Edit::Move once on 409 version_conflict after refreshing live view.
+                        if err.code() == Some(&Code::VersionConflict)
+                            && let (Some(id), Some(retry)) = (press_id, retry_move)
+                        {
+                            self.edit_in_flight = None;
+                            self.conflict_retry = Some((id, retry));
+                            self.fetch_live();
+                        } else if let Some(id) = press_id {
                             let notice = match err {
                                 Error::Refused { code: Code::Unauthorized, .. } => None,
                                 Error::Refused {
@@ -1225,17 +1646,29 @@ impl Driver {
                         }
                     }
                 }
+                if is_create_queue {
+                    self.pump_adding();
+                }
+                self.drain_commands();
                 self.check_let_go_done();
             }
-            Answer::Playback(result) => {
+            Answer::Playback { generation, result } => {
+                if generation != self.generation {
+                    return;
+                }
+                self.patch_in_flight = false;
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::PlaybackAnswered(mapped));
+                self.drain_patch();
             }
             Answer::PlaysUploaded { upload_id, result } => {
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::PlaysUploaded { upload_id, result: mapped });
             }
-            Answer::SongsRead { read, ids } => {
+            Answer::SongsRead { generation, read, ids } => {
+                if generation != self.generation {
+                    return;
+                }
                 self.adding.answer(read, &ids);
                 self.pump_adding();
             }
@@ -1243,7 +1676,14 @@ impl Driver {
                 let is_over = matches!(answer, songs::Answer::None);
                 if let Some((songs, missing)) = self.songs.read(answer) {
                     self.publish(Update::Songs { songs, missing });
+                    // I3: Flush deferred track-1 load now that ReplayGain metadata has arrived.
+                    if self.pending_load.as_ref().is_some_and(|p| self.songs.get(&p.song_id).is_some()) {
+                        self.flush_pending_load();
+                    }
                     self.sync_next_preload();
+                } else if is_over && self.pending_load.is_some() {
+                    // Metadata fetch failed; do not hold playback up.
+                    self.flush_pending_load();
                 }
                 if !is_over && let Some((view, _)) = self.live_view.clone() {
                     self.follow(&view);
@@ -1293,6 +1733,9 @@ impl Driver {
             self.slept();
             return;
         }
+        if self.pending_load.as_ref().is_some_and(|p| p.deadline <= now) {
+            self.flush_pending_load();
+        }
         if self.link.next_time(now).is_some_and(|t| t <= now) {
             self.handle_link(link::Event::Time);
         }
@@ -1310,14 +1753,19 @@ impl Driver {
         gap
     }
 
-    fn begin_let_go(&mut self, done: Option<blocking::Sender<()>>) {
+    fn begin_let_go(&mut self, done: Option<blocking::Sender<()>>, fade: bool) {
         if let Some(done) = done {
             self.sleeper = Some(done);
         }
+        // I7: Cancel any waiting additions/presses before sleeping or quitting.
+        for dropped in self.adding.clear() {
+            self.finish_press(dropped, Outcome::GivenUp);
+        }
+        self.pending_load = None;
         if matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) {
-            self.engine.fade_next_stop = true;
+            self.engine.fade_next_stop = Some(fade);
             self.pause_in_flight += 1;
-            self.press_core(LiveCommand::Pause, None, None);
+            self.press_core(LiveCommand::Pause, StagedMeta { is_pause: true, ..StagedMeta::default() });
         }
         self.check_let_go_done();
     }
@@ -1336,7 +1784,7 @@ impl Driver {
 
     async fn quit(&mut self, answers: &mut mpsc::UnboundedReceiver<Answer>) {
         self.save();
-        self.begin_let_go(None);
+        self.begin_let_go(None, false);
         let ratings_until = Instant::now() + RATINGS_TIMEOUT;
         let settle = async {
             loop {
@@ -1359,9 +1807,7 @@ impl Driver {
         if self.ratings.on_their_way() {
             tracing::warn!("quit: Segno did not answer a rating");
         }
-        for id in std::mem::take(&mut self.open) {
-            self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
-        }
+        self.cancel_pending_presses();
         if let Some(push) = self.push.take() {
             let _ = time::timeout(CLOSE_TIMEOUT, push.quit()).await;
         }
