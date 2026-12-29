@@ -1147,7 +1147,7 @@ impl Driver {
     fn apply_engine_command(&mut self, cmd: EngineCommand, live_paused: bool) {
         let now = self.clock.steady();
         match cmd {
-            EngineCommand::PlayNow { song_id, position_ms } => {
+            EngineCommand::PlayNow { song_id, position_ms, .. } => {
                 // If mpv already gaplessly advanced to this exact track at 0 ms, keep playing seamlessly!
                 if position_ms == 0
                     && self.engine.just_advanced_to.take().as_deref() == Some(song_id.as_str())
