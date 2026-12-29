@@ -68,7 +68,7 @@ const MOST_RESTARTS: u32 = 3;
 /// Stop auto-skipping after this many consecutive unplayable tracks.
 const MAX_CONSECUTIVE_UNPLAYABLE: usize = 5;
 /// Maximum outstanding `SetNext` preloads remembered for mpv `Advanced`/`NextIs` reconciliation.
-const MAX_PRELOAD_HISTORY: usize = 4;
+const MAX_PRELOAD_HISTORY: usize = 16;
 
 pub enum Input {
     Connect,
@@ -188,6 +188,8 @@ struct EngineTrack {
     current_was_local_start: bool,
     /// FIFO history of recently sent `SetNext` items so mpv `Advanced(from, old_next)` reconciles cleanly.
     pending_preloads: VecDeque<(StartId, String /* entry_id */, String /* song_id */, Gain)>,
+    /// Most recent `NextIs` preload acknowledged by mpv; never evicted while still armed (I2).
+    confirmed_next: Option<StartId>,
     /// Set when mpv gaplessly advanced to `song_id` before `segno-core` emitted `PlayNow`.
     just_advanced_to: Option<String>,
     pos_ms: u64,
@@ -207,7 +209,13 @@ impl EngineTrack {
     fn record_preload(&mut self, start: StartId, entry_id: String, song_id: String, gain: Gain) {
         self.pending_preloads.push_back((start, entry_id, song_id, gain));
         while self.pending_preloads.len() > MAX_PRELOAD_HISTORY {
-            self.pending_preloads.pop_front();
+            if let Some(pos) =
+                self.pending_preloads.iter().position(|(s, _, _, _)| Some(*s) != self.confirmed_next)
+            {
+                self.pending_preloads.remove(pos);
+            } else {
+                break;
+            }
         }
     }
 
@@ -216,6 +224,7 @@ impl EngineTrack {
     }
 
     fn ack_preload(&mut self, ack: Option<StartId>) {
+        self.confirmed_next = ack;
         if let Some(id) = ack
             && let Some(pos) = self.pending_preloads.iter().position(|(s, _, _, _)| *s == id)
         {
@@ -226,6 +235,7 @@ impl EngineTrack {
     fn take_preload(&mut self, target: StartId) -> Option<(StartId, String, String, Gain)> {
         let pos = self.pending_preloads.iter().position(|(s, _, _, _)| *s == target)?;
         self.pending_preloads.drain(..pos);
+        self.confirmed_next = None;
         self.pending_preloads.pop_front()
     }
 
@@ -233,6 +243,7 @@ impl EngineTrack {
         self.current = None;
         self.current_was_local_start = false;
         self.pending_preloads.clear();
+        self.confirmed_next = None;
         self.just_advanced_to = None;
         self.sounding = false;
     }
@@ -641,7 +652,8 @@ impl Driver {
     }
 
     fn drain_commands(&mut self) {
-        if self.cmd_in_flight {
+        // I8: Never overtake an in-flight PATCH /live/playback (e.g., Pause overtaking Seek).
+        if self.cmd_in_flight || self.patch_in_flight {
             return;
         }
         let Some(next) = self.cmd_queue.pop_front() else {
@@ -670,7 +682,7 @@ impl Driver {
     }
 
     fn drain_patch(&mut self) {
-        if self.patch_in_flight {
+        if self.patch_in_flight || self.cmd_in_flight {
             return;
         }
         let Some(patch) = self.pending_patch.take() else {
@@ -917,11 +929,12 @@ impl Driver {
             }
         } else if let Edit::Move { .. } = &edit {
             // Recompute target gap `to` if the queue changed while waiting, while keeping captured entryIds.
+            // If the surrounding rows vanished, fail with QueueChanged rather than moving between unrelated rows (I11).
             let current = queue.map(QueueList::of).unwrap_or_default();
             if seen.items == current.items && seen.is_of(&current.queue_id) {
                 Some(edit.clone())
             } else {
-                seen.again(&edit, &current).or_else(|| Some(edit.clone()))
+                seen.again(&edit, &current)
             }
         } else {
             Some(edit.clone())
@@ -1143,6 +1156,8 @@ impl Driver {
                     return;
                 }
                 self.engine.just_advanced_to = None;
+                // I3: Cancel any earlier deferred load so a superseded track never loads over this one.
+                self.pending_load = None;
                 let was_playing = self.engine.current.is_some();
                 let was_local_start = std::mem::take(&mut self.engine.local_start_intent);
                 let why = self.start_why(was_playing, was_local_start);
@@ -1572,12 +1587,13 @@ impl Driver {
             Answer::Live(result) => {
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::LiveFetched(mapped));
-                // If a conflicted move was waiting on a live fetch that failed, fail it cleanly.
+                // If a conflicted move was waiting on a live fetch that failed, fail it cleanly and resume additions (I11).
                 if self.conflict_retry.is_some()
                     && let Some((id, _)) = self.conflict_retry.take()
                 {
                     self.publish(Update::Notice(Notice::QueueChanged));
                     self.finish_press(id, Outcome::Failed);
+                    self.pump_adding();
                 }
             }
             Answer::Queue { queue_id, result } => {
@@ -1616,13 +1632,30 @@ impl Driver {
                         if let Some(id) = press_id {
                             self.finish_press(id, Outcome::Done);
                         }
+                        if is_create_queue {
+                            self.pump_adding();
+                        }
                     }
                     Err(err) => {
                         self.engine.local_start_intent = false;
                         let api_err = err.to_api_error();
                         self.handle_core(CoreEvent::CommandAnswered(Err(api_err)));
-                        // I11: Retry Edit::Move once on 409 version_conflict after refreshing live view.
-                        if err.code() == Some(&Code::VersionConflict)
+                        // I4: If implicit queue creation fails, fail ready queued edits once instead of retrying forever.
+                        if is_create_queue {
+                            let notice = match err {
+                                Error::Refused { code: Code::Unauthorized, .. } => None,
+                                Error::Refused { code, .. } => Some(Notice::Refused(code)),
+                                Error::NoAnswer(_) | Error::NotSegno | Error::Unexpected(_) => {
+                                    Some(Notice::SegnoDidNotAnswer)
+                                }
+                            };
+                            if let Some(notice) = notice {
+                                self.publish(Update::Notice(notice));
+                            }
+                            while let Some((id, _)) = self.adding.next() {
+                                self.finish_press(id, Outcome::Failed);
+                            }
+                        } else if err.code() == Some(&Code::VersionConflict)
                             && let (Some(id), Some(retry)) = (press_id, retry_move)
                         {
                             self.edit_in_flight = None;
@@ -1646,10 +1679,11 @@ impl Driver {
                         }
                     }
                 }
-                if is_create_queue {
-                    self.pump_adding();
+                if self.pending_patch.is_some() && self.cmd_queue.front().is_some_and(|c| c.is_pause) {
+                    self.drain_patch();
                 }
                 self.drain_commands();
+                self.drain_patch();
                 self.check_let_go_done();
             }
             Answer::Playback { generation, result } => {
@@ -1659,6 +1693,7 @@ impl Driver {
                 self.patch_in_flight = false;
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::PlaybackAnswered(mapped));
+                self.drain_commands();
                 self.drain_patch();
             }
             Answer::PlaysUploaded { upload_id, result } => {
@@ -1757,11 +1792,8 @@ impl Driver {
         if let Some(done) = done {
             self.sleeper = Some(done);
         }
-        // I7: Cancel any waiting additions/presses before sleeping or quitting.
-        for dropped in self.adding.clear() {
-            self.finish_press(dropped, Outcome::GivenUp);
-        }
-        self.pending_load = None;
+        // I7: Cancel any waiting additions, queued commands, and open presses before sleeping or quitting.
+        self.cancel_pending_presses();
         if matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) {
             self.engine.fade_next_stop = Some(fade);
             self.pause_in_flight += 1;

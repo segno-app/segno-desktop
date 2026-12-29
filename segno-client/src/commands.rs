@@ -41,13 +41,11 @@ pub(crate) fn to_live_command(
                 None => None,
             };
             // On a playable desktop, clicking a queue row while paused/stopped starts playback here
-            // unless another online device is explicitly selected as the play target (I5).
-            let other_target = view
-                .and_then(|v| v.play_target.as_ref())
-                .and_then(|t| t.device_id.as_deref())
-                .is_some_and(|id| id != own_device);
+            // unless another device is actively playing (I5). Ignore server-auto-populated `lastPlayer`.
+            let other_active =
+                view.and_then(|v| v.active_player.as_ref()).is_some_and(|ap| ap.device_id != own_device);
             let is_paused = queue.is_some_and(|q| q.state != QueueState::Playing);
-            let target_here = can_play && is_paused && !other_target;
+            let target_here = can_play && is_paused && !other_active;
             LiveCommand::Jump {
                 entry_id,
                 song_id: Some(song_id.clone()),
@@ -303,7 +301,14 @@ mod tests {
     #[test]
     fn paused_jump_targets_here_on_playable_desktop() {
         let queue = list_answer("abc", "xxx", serde_json::json!({ "state": "paused" })).queue;
-        let paused_view = LiveView { queue: Some(queue), ..LiveView::default() };
+        let paused_view = LiveView {
+            queue: Some(queue),
+            play_target: Some(crate::api::PlayTarget {
+                device_id: Some("phone".into()),
+                device_name: Some("Phone".into()),
+            }),
+            ..LiveView::default()
+        };
         let jump =
             to_live_command(&Press::Jump { index: 1, song_id: "b".into() }, Some(&paused_view), true, "me")
                 .unwrap()

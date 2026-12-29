@@ -1329,3 +1329,123 @@ async fn gapless_advance_racing_set_next_reconciles() {
     };
     assert_eq!(loaded_c.media.song(), Some("so_3"));
 }
+
+/// R2 I4: Failed implicit NewQueue fails ready queued edits once instead of looping forever.
+#[tokio::test]
+async fn failed_queue_creation_does_not_retry_forever() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let (mut socket, _) = segno.accept().await;
+    socket.send(Message::text(HELLO)).await.unwrap();
+    let empty_live = r#"{"id":"42","type":"live.updated","serverTime":"2026-12-22T04:00:00.100Z",
+        "data":{"liveRevision":42,"serverTime":"2026-12-22T04:00:00.100Z",
+        "live":{"liveRevision":42,"serverTime":"2026-12-22T04:00:00.100Z","queue":null,"activePlayer":null,"devices":[]}}}"#;
+    socket.send(Message::text(empty_live)).await.unwrap();
+    assert!(matches!(next(&mut updates).await, Update::Connection(Connection::Online)));
+    assert!(matches!(next(&mut updates).await, Update::Live { .. }));
+
+    let pid = client.press(Press::Edit(Edit::Append(Songs::Ids(vec!["so_1".into()]))));
+    let (s1, cmd1) = next_post_command(&segno).await;
+    assert_eq!(cmd1["action"], "new_queue");
+    reply(s1, "503 Service Unavailable", "", r#"{"code":"unavailable"}"#).await;
+
+    loop {
+        if let Update::Pressed { id, outcome } = next(&mut updates).await {
+            assert_eq!((id, outcome), (pid, segno_client::machine::lane::Outcome::Failed));
+            break;
+        }
+    }
+    // Must not keep retrying new_queue!
+    assert!(tokio::time::timeout(Duration::from_millis(100), next_post_command(&segno)).await.is_err());
+}
+
+/// R2 I7: Explicit sleep() clears queued commands so they are not sent after the in-flight response arrives.
+#[tokio::test]
+async fn explicit_sleep_cancels_queued_commands() {
+    let (segno, client, mut updates) = Segno::start().await;
+    let _socket = segno.online(&mut updates).await;
+    let first = client.press(Press::Shuffle(true));
+    let (s1, cmd1) = next_post_command(&segno).await;
+    assert_eq!(cmd1["action"], "set_shuffle");
+
+    let second = client.press(Press::Edit(Edit::Append(Songs::Ids(vec!["so_9".into()]))));
+    assert!(client.sleep(Duration::from_secs(2)));
+
+    // Release the first HTTP response — the queued addition must NOT be submitted.
+    reply(s1, "200 OK", "", r#"{"liveRevision":43}"#).await;
+    assert!(tokio::time::timeout(Duration::from_millis(100), next_post_command(&segno)).await.is_err());
+
+    let mut seen_first = false;
+    let mut seen_second = false;
+    while !seen_first || !seen_second {
+        if let Update::Pressed { id, outcome } = next(&mut updates).await {
+            if id == first {
+                assert_eq!(outcome, segno_client::machine::lane::Outcome::GivenUp);
+                seen_first = true;
+            } else if id == second {
+                assert_eq!(outcome, segno_client::machine::lane::Outcome::GivenUp);
+                seen_second = true;
+            }
+        }
+    }
+}
+
+/// R2 I3: Starting cached track B cancels any pending deferred load for uncached track A.
+#[tokio::test]
+async fn superseded_uncached_load_is_cancelled() {
+    let (segno, _client, mut updates, mut cmds, _tell) = start_with_player().await;
+    let mut socket = segno.online(&mut updates).await;
+
+    // Seed song cache with so_2 first via an initial queue fetch.
+    let entries_b = r#"[{"entryId":"e_2","songId":"so_2","albumId":"al_1"}]"#;
+    let live_b_paused = live_json_active(43, "so_2", entries_b, "paused", "off", false);
+    let q_songs_b = r#"{"id":"q_1","itemsVersion":43,"entries":[{"entryId":"e_2","songId":"so_2","albumId":"al_1"}],
+        "playback":{"entryId":"e_2","songId":"so_2","index":0,"positionMs":0,"playInstanceId":"pi_43"},
+        "positionMsAt":0,"state":"paused","version":43,
+        "songs":{"so_2":{"id":"so_2","title":"B","durationMs":60000,"replayGain":{"trackGainDb":-2.0}}}}"#;
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"43","type":"live.updated","serverTime":"2026-12-22T04:00:00.200Z","data":{{"liveRevision":43,"serverTime":"2026-12-22T04:00:00.200Z","live":{live_b_paused}}}}}"#
+        )))
+        .await
+        .unwrap();
+    segno.answer("queues/q_1?include=songs", "200 OK", "", q_songs_b).await;
+    loop {
+        if matches!(next(&mut updates).await, Update::Songs { .. }) {
+            break;
+        }
+    }
+
+    // Now start uncached so_1 (deferred pending_load while songs?ids=so_1 is in flight).
+    let entries_ab = r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_2","songId":"so_2","albumId":"al_1"}]"#;
+    let live_a_playing = live_json_active(44, "so_1", entries_ab, "playing", "off", true);
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"44","type":"live.updated","serverTime":"2026-12-22T04:00:00.300Z","data":{{"liveRevision":44,"serverTime":"2026-12-22T04:00:00.300Z","live":{live_a_playing}}}}}"#
+        )))
+        .await
+        .unwrap();
+    let (songs_req, _) = segno.asked("songs?ids=so_1").await;
+
+    // Before so_1 metadata arrives, jump to already-cached so_2!
+    let live_b_playing = r#"{"liveRevision":45,"serverTime":"2026-12-22T04:00:00.400Z",
+        "queue":{"id":"q_1","itemsVersion":44,"entries":[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_2","songId":"so_2","albumId":"al_1"}],
+        "playback":{"entryId":"e_2","songId":"so_2","index":1,"positionMs":0,"playInstanceId":"pi_45"},
+        "positionMsAt":0,"state":"playing","repeat":"off","version":45,
+        "now":{"songId":"so_2","title":"B","artistName":"Miles","albumId":"al_1","albumName":"Kind","durationMs":60000}},
+        "activePlayer":{"deviceId":"d","deviceName":"PC","expiresAt":"2026-12-22T04:01:10.000Z","activationKind":"play"},"devices":[]}"#;
+    socket
+        .send(Message::text(format!(
+            r#"{{"id":"45","type":"live.updated","serverTime":"2026-12-22T04:00:00.400Z","data":{{"liveRevision":45,"serverTime":"2026-12-22T04:00:00.400Z","live":{live_b_playing}}}}}"#
+        )))
+        .await
+        .unwrap();
+    let Command::Load { current, .. } = next_command(&mut cmds).await else {
+        panic!("expected immediate Load(so_2)")
+    };
+    assert_eq!(current.media.song(), Some("so_2"));
+
+    // Now so_1 metadata arrives — must NOT issue a superseded Load(so_1)!
+    let body = r#"{"items":[{"id":"so_1","title":"A","durationMs":60000}]}"#;
+    reply(songs_req, "200 OK", "", body).await;
+    assert!(tokio::time::timeout(Duration::from_millis(120), next_command(&mut cmds)).await.is_err());
+}
