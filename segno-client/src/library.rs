@@ -358,11 +358,19 @@ impl EarlierQueue {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SummaryPlayback {
+    #[serde(default)]
+    index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Summary {
     id: String,
     #[serde(default)]
     name: String,
     playlist_id: Option<String>,
+    playback: Option<SummaryPlayback>,
     #[serde(default)]
     current_index: usize,
     #[serde(default)]
@@ -378,7 +386,7 @@ struct Summary {
 
 const ARTISTS: &str = "artists?sort=name";
 
-const QUEUES: &str = "queues?fields=runs&limit=50";
+const QUEUES: &str = "queues?include=runs&limit=50";
 
 /// The queues with songs, without the DJs'. The last one played comes first. `None` when nothing changed since `etag`,
 /// which is then replaced.
@@ -408,7 +416,8 @@ struct Run {
 
 impl From<Summary> for EarlierQueue {
     fn from(queue: Summary) -> Self {
-        let at = queue.runs.iter().rposition(|run| run.start <= queue.current_index).unwrap_or_default();
+        let current_index = queue.playback.map_or(queue.current_index, |playback| playback.index);
+        let at = queue.runs.iter().rposition(|run| run.start <= current_index).unwrap_or_default();
         let run = queue.runs.get(at);
         // A pair of one album is no block, but it is an album run.
         let same = |other: Option<usize>| {
@@ -440,10 +449,10 @@ impl From<Summary> for EarlierQueue {
             }
             let end = run.start + run.count;
             last = Some((&run.album_id, end));
-            if resume.is_none() && end > queue.current_index {
+            if resume.is_none() && end > current_index {
                 resume = Some(albums.len() - 1);
                 let before = albums.last().map_or(0, |album| album.song_count - run.count);
-                done = before + queue.current_index.saturating_sub(run.start);
+                done = before + current_index.saturating_sub(run.start);
             }
         }
         Self {
@@ -463,7 +472,7 @@ impl From<Summary> for EarlierQueue {
 }
 
 /// The contract version that this core is built for (§2.6).
-const API_VERSION: u32 = 1;
+const API_VERSION: u32 = 2;
 
 /// Whether this app and Segno fit together (§2.6).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -815,11 +824,10 @@ impl Library {
         self.read(async move |library| library.0.http.post("live/save-as-playlist", &body).await)
     }
 
-    /// Deletes a playlist for good. `false`: it is another version by now, so nothing was deleted.
-    pub fn delete_playlist(&self, id: &str, version: u64) -> Reading<bool> {
+    /// Deletes a playlist for good (last-write-wins in Connect v2).
+    pub fn delete_playlist(&self, id: &str, _version: u64) -> Reading<bool> {
         let path = format!("playlists/{}", crate::http::segment(id));
-        self.read(async move |library| match library.0.http.delete_version(&path, version).await {
-            Err(error) if error.code() == Some(&Code::VersionConflict) => Ok(false),
+        self.read(async move |library| match library.0.http.delete(&path).await {
             // Somebody else has deleted it, or the answer to an earlier try was lost.
             Err(error) if error.code() == Some(&Code::NotFound) => Ok(true),
             answer => answer.map(|()| true),
@@ -1072,14 +1080,14 @@ mod tests {
     #[test]
     fn who_is_too_old() {
         for (server, expected) in [
-            (r#"{"id":"s","apiVersions":[1]}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":[2]}"#, Versions::Fit),
             (r#"{"id":"s","apiVersions":[1,2,3]}"#, Versions::Fit),
-            (r#"{"id":"s","apiVersions":[3,2]}"#, Versions::AppTooOld),
-            (r#"{"id":"s","apiVersions":[0]}"#, Versions::ServerTooOld),
+            (r#"{"id":"s","apiVersions":[3,4]}"#, Versions::AppTooOld),
+            (r#"{"id":"s","apiVersions":[1]}"#, Versions::ServerTooOld),
             (r#"{"id":"s","apiVersions":[]}"#, Versions::Fit),
             (r#"{"id":"s"}"#, Versions::Fit),
             (r#"{"id":"s","apiVersions":null}"#, Versions::Fit),
-            (r#"{"id":"s","apiVersions":[2,-1]}"#, Versions::Fit),
+            (r#"{"id":"s","apiVersions":[3,-1]}"#, Versions::Fit),
         ] {
             assert_eq!(serde_json::from_str::<Server>(server).unwrap().versions(), expected, "{server}");
         }
@@ -1276,7 +1284,7 @@ mod tests {
         let server: Server = serde_json::from_value(serde_json::json!({
             "id": "srv_1",
             "software": { "name": "Segno", "version": "0.43.0" },
-            "apiVersions": [1],
+            "apiVersions": [2],
             "accents": { "fallback": "bad" },
             "windowColors": { "fallback": { "scheme": "dark", "ground": "bad" } }
         }))

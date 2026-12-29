@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::{Method, StatusCode, Url, header};
+use segno_core::api::ApiError;
 use serde::{Deserialize, de::DeserializeOwned};
+use tokio::sync::mpsc;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{handshake, protocol::Role},
 };
-
-use tokio::sync::mpsc;
 
 use crate::{device::Device, secret::Secret};
 
@@ -32,6 +32,7 @@ pub enum Code {
     NothingToPlay,
     VersionConflict,
     IndexMismatch,
+    NotActive,
     LeaseLost,
     NoPlayer,
     DeviceOffline,
@@ -56,6 +57,7 @@ impl Code {
             "nothing_to_play" => Self::NothingToPlay,
             "version_conflict" => Self::VersionConflict,
             "index_mismatch" => Self::IndexMismatch,
+            "not_active" => Self::NotActive,
             "lease_lost" => Self::LeaseLost,
             "no_player" => Self::NoPlayer,
             "device_offline" => Self::DeviceOffline,
@@ -79,6 +81,31 @@ impl Code {
             },
         }
     }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::Unauthorized => "unauthorized",
+            Self::NotFound => "not_found",
+            Self::NothingToPlay => "nothing_to_play",
+            Self::VersionConflict => "version_conflict",
+            Self::IndexMismatch => "index_mismatch",
+            Self::NotActive => "not_active",
+            Self::LeaseLost => "lease_lost",
+            Self::NoPlayer => "no_player",
+            Self::DeviceOffline => "device_offline",
+            Self::SingleRelease => "single_release",
+            Self::CursorExpired => "cursor_expired",
+            Self::UnknownItems => "unknown_items",
+            Self::Unavailable => "unavailable",
+            Self::EmptyQueue => "empty_queue",
+            Self::EndOfQueue => "end_of_queue",
+            Self::NotStation => "not_station",
+            Self::CannotPlay => "cannot_play",
+            Self::RateLimited => "rate_limited",
+            Self::Other(code) => code.as_str(),
+        }
+    }
 }
 
 /// Why a request failed. The texts are for the log; they hold no address, token or body.
@@ -90,7 +117,7 @@ pub enum Error {
     #[error("Segno refused: {code:?}")]
     Refused {
         code: Code,
-        /// The members of the problem, such as `current` or `lease`.
+        /// The members of the problem, if any.
         problem: serde_json::Value,
     },
     /// A 401 without Segno's code, for example from a proxy with a sign-in of its own. Segno did not get the request, so
@@ -107,6 +134,20 @@ impl Error {
         match self {
             Self::Refused { code, .. } => Some(code),
             _ => None,
+        }
+    }
+
+    pub(crate) fn to_api_error(&self) -> ApiError {
+        match self {
+            Self::NoAnswer(_) | Self::NotSegno | Self::Unexpected(_) => ApiError::Network,
+            Self::Refused { code: Code::Unauthorized, .. } => ApiError::Unauthorized,
+            Self::Refused { code: Code::NotActive | Code::LeaseLost, .. } => ApiError::NotActive,
+            Self::Refused { code: Code::VersionConflict, .. } => {
+                ApiError::Conflict { message: "version_conflict".into() }
+            }
+            Self::Refused { code: Code::NotFound, .. } => ApiError::NotFound,
+            Self::Refused { code: Code::Unavailable | Code::RateLimited, .. } => ApiError::Network,
+            Self::Refused { code, .. } => ApiError::BadRequest { message: code.as_str().to_owned() },
         }
     }
 }
@@ -177,6 +218,15 @@ impl Http {
         self
     }
 
+    /// The install ID encoded in `Segno-Device`, used as initial device ID before `hello` confirms it.
+    pub(crate) fn install_id(&self) -> String {
+        self.device
+            .split(';')
+            .find_map(|pair| pair.trim().strip_prefix("installId="))
+            .map(|raw| percent_decode_str(raw).decode_utf8_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     /// The address in the one form under which settings and tokens are kept.
     pub fn address(&self) -> &str {
         self.base.as_str().trim_end_matches('/')
@@ -222,10 +272,13 @@ impl Http {
     /// Opens the push channel (§11.1), with the certificates, headers and redirect rule of every other request.
     pub(crate) async fn open_push(
         &self,
-        since: Option<u64>,
+        since: Option<&str>,
     ) -> Result<WebSocketStream<reqwest::Upgraded>, Error> {
         let key = handshake::client::generate_key();
-        let path = since.map_or("events".into(), |since| format!("events?since={since}"));
+        let path = match since {
+            Some(since) if !since.is_empty() => format!("events?since={}", segment(since)),
+            _ => "events".into(),
+        };
         let request = self.request_with(&self.lasting, Method::GET, &path);
         let request = request.header(header::CONNECTION, "Upgrade").header(header::UPGRADE, "websocket");
         let request =
@@ -248,15 +301,12 @@ impl Http {
         read(self.send(self.request(Method::POST, path).json(body)).await?).await
     }
 
-    pub(crate) async fn write<T: DeserializeOwned>(
+    pub(crate) async fn patch<T: DeserializeOwned>(
         &self,
         path: &str,
-        body: &serde_json::Value,
-        headers: &[(&'static str, String)],
+        body: &impl serde::Serialize,
     ) -> Result<T, Error> {
-        let request = self.request(Method::PATCH, path).json(body);
-        let request = headers.iter().fold(request, |request, (name, value)| request.header(*name, value));
-        read(self.send(request).await?).await
+        read(self.send(self.request(Method::PATCH, path).json(body)).await?).await
     }
 
     /// Reads a file from byte `at` on. With `tag` only when it is still the same file (§6.2).
@@ -287,12 +337,6 @@ impl Http {
     /// A `DELETE`, answered with `204`.
     pub(crate) async fn delete(&self, path: &str) -> Result<(), Error> {
         self.send(self.request(Method::DELETE, path)).await.map(|_| ())
-    }
-
-    /// The same, but only if it is still this version.
-    pub(crate) async fn delete_version(&self, path: &str, version: u64) -> Result<(), Error> {
-        let request = self.request(Method::DELETE, path).header(header::IF_MATCH, format!("\"{version}\""));
-        self.send(request).await.map(drop)
     }
 
     /// A `POST` without a body, answered with `204`.
@@ -419,7 +463,7 @@ mod tests {
         assert_eq!(Code::new(StatusCode::BAD_GATEWAY, ""), Code::Unavailable);
         assert_eq!(Code::new(StatusCode::PRECONDITION_FAILED, ""), Code::VersionConflict);
         assert_eq!(Code::new(StatusCode::IM_A_TEAPOT, ""), Code::Other("418".into()));
-        assert_eq!(Code::new(StatusCode::CONFLICT, "lease_lost"), Code::LeaseLost);
+        assert_eq!(Code::new(StatusCode::CONFLICT, "not_active"), Code::NotActive);
         assert_eq!(Code::new(StatusCode::UNAUTHORIZED, "unauthorized"), Code::Unauthorized);
         for (status, code) in [(StatusCode::UNAUTHORIZED, ""), (StatusCode::FORBIDDEN, "unauthorized")] {
             assert_ne!(
@@ -447,6 +491,7 @@ mod tests {
         let (sender, mut times) = mpsc::unbounded_channel();
         let address = listener.local_addr().unwrap().to_string();
         let http = Http::new(&address, &device).unwrap().with_times(sender);
+        assert_eq!(http.install_id(), "i");
         let segno = async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();

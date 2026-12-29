@@ -2441,6 +2441,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rustix",
+ "segno-core",
  "serde",
  "serde_json",
  "thiserror",
@@ -2461,6 +2462,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uniffi",
+]
+
+[[package]]
+name = "segno-core"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

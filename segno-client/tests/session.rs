@@ -131,9 +131,9 @@ async fn sign_in_says_what_is_wrong() {
 async fn sign_in_says_when_the_versions_do_not_fit() {
     let refused = || answer("404 Not Found", "", r#"{"status":404,"code":"not_found"}"#);
     for (versions, expected) in [
-        (r#""apiVersions":[2,3]"#, SignInError::AppTooOld),
-        (r#""apiVersions":[0]"#, SignInError::ServerTooOld),
-        (r#""apiVersions":[1]"#, SignInError::NotSegno),
+        (r#""apiVersions":[3,4]"#, SignInError::AppTooOld),
+        (r#""apiVersions":[1]"#, SignInError::ServerTooOld),
+        (r#""apiVersions":[2]"#, SignInError::NotSegno),
         (r#""status":"ok""#, SignInError::NotSegno),
     ] {
         let (address, requests) = server(vec![refused(), answer("200 OK", "", &format!("{{{versions}}}"))]);

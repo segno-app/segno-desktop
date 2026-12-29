@@ -44,10 +44,6 @@ pub struct Adding {
 }
 
 impl Adding {
-    pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty()
-    }
-
     pub fn add(&mut self, of: PressId, edit: Edit, seen: QueueList) {
         let is_read_first = edit.songs().is_some_and(Songs::is_read_first);
         let stage = if is_read_first { Stage::Unread } else { Stage::Ready };
@@ -115,10 +111,6 @@ impl Adding {
         over
     }
 
-    pub fn presses(&self) -> impl Iterator<Item = PressId> {
-        self.waiting.iter().map(|waiting| waiting.of)
-    }
-
     /// Nothing that waits is wanted any more. Says which these are.
     pub fn clear(&mut self) -> Vec<PressId> {
         if !self.waiting.is_empty() {
@@ -172,7 +164,7 @@ mod tests {
         assert_eq!(sent(&mut adding), [songs("ab"), songs("x"), songs("cd")]);
         adding.answer(three, &Ok(Vec::new()));
         assert_eq!(sent(&mut adding), [Err(AddFailure::Empty)]);
-        assert!(adding.is_empty());
+        assert!(adding.waiting.is_empty());
     }
 
     #[test]

@@ -35,8 +35,8 @@ use tokio_tungstenite::{
     },
 };
 
-const HELLO: &str = r#"{"id":41,"type":"hello","serverTime":"2026-12-22T04:00:00.000Z",
-    "data":{"serverId":"s","deviceId":"d","heartbeatMs":25000,"resumed":false}}"#;
+const HELLO: &str = r#"{"id":"41","type":"hello","serverTime":"2026-12-22T04:00:00.000Z",
+    "data":{"serverId":"s","deviceId":"d","boot":1,"heartbeatMs":25000,"liveRevision":41,"resumed":false}}"#;
 
 /// As Segno refuses a token.
 const REFUSED: &str = r#"{"type":"urn:segno:problem:unauthorized","title":"Unauthorized","status":401,
@@ -65,9 +65,13 @@ type Socket = WebSocketStream<TcpStream>;
 
 fn live(id: u64, version: u64) -> String {
     format!(
-        r#"{{"id":{id},"type":"live.updated","serverTime":"2026-12-22T04:00:00.100Z","data":{{"queue":
-        {{"id":"q_1","items":["so_1"],"currentIndex":0,"positionMs":0,"positionMsAt":1500,"state":"playing",
-        "version":{version},"now":{{"songId":"so_1","title":"So What","durationMs":562000}}}},"devices":[]}}}}"#
+        r#"{{"id":"{id}","type":"live.updated","serverTime":"2026-12-22T04:00:00.100Z","data":{{"liveRevision":{id},
+        "serverTime":"2026-12-22T04:00:00.100Z","live":{{"liveRevision":{id},"serverTime":"2026-12-22T04:00:00.100Z",
+        "queue":{{"id":"q_1","itemsVersion":{version},"entries":[{{"entryId":"e_1","songId":"so_1","albumId":"al_1"}}],
+        "playback":{{"entryId":"e_1","songId":"so_1","index":0,"positionMs":0,"playInstanceId":"pi_1"}},
+        "positionMsAt":1500,"state":"playing","version":{version},
+        "now":{{"songId":"so_1","title":"So What","artistName":"Miles","albumId":"al_1","albumName":"Kind of Blue","durationMs":562000}}}},
+        "activePlayer":null,"devices":[]}}}}}}"#
     )
 }
 
@@ -200,7 +204,7 @@ impl Segno {
                 assert!(within(socket.read_buf(&mut request)).await.unwrap() > 0);
             }
             let request = String::from_utf8(request).unwrap();
-            if request.contains(r#""op":"#) {
+            if request.contains(r#""action":"edit_"#) {
                 return (socket, request);
             }
             reply(socket, "503 No", "", "").await;
@@ -259,7 +263,7 @@ async fn bar(reading: Reading<Option<Waveform>>) -> f32 {
 
 async fn tell(socket: &mut Socket, id: u64, kind: &str, data: &str) {
     let event =
-        format!(r#"{{"id":{id},"type":"{kind}","serverTime":"2026-12-22T04:00:00.200Z","data":{data}}}"#);
+        format!(r#"{{"id":"{id}","type":"{kind}","serverTime":"2026-12-22T04:00:00.200Z","data":{data}}}"#);
     socket.send(Message::text(event)).await.unwrap();
 }
 
@@ -343,20 +347,23 @@ async fn an_upload_that_failed_is_tried_again() {
     let folder = std::env::temp_dir().join(format!("segno-tests-upload-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let now = jiff::Timestamp::now();
-    let play = format!(
-        r#"[{{"playId":"p1","songId":"so_1","clientPlayedAt":"{now}","startedAt":"{now}","playedMs":1,"queueId":"q"}}]"#
-    );
-    let file = folder.join("plays-test-test.json");
+    let play = format!(r#"[{{"playInstanceId":"pi_1","songId":"so_1","queueId":"q","playedAt":"{now}"}}]"#);
+    let file = folder.join("plays-v2-test-test.json");
     std::fs::write(&file, play).unwrap();
     let account = Account { cache: folder.join("cache"), folder: folder.clone(), ..account() };
     let (segno, _client, mut updates) = Segno::start_with(account).await;
     let _socket = segno.online(&mut updates).await;
 
     let first = segno.upload("503 Service Unavailable\r\ncontent-length: 0\r\n\r\n").await;
-    assert!(first.contains(r#""playId":"p1""#), "{first}");
-    let second =
-        segno.upload("200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}").await;
-    assert!(second.contains(r#""playId":"p1""#), "{second}");
+    assert!(first.contains(r#""playInstanceId":"pi_1""#), "{first}");
+    let body = r#"{"accepted":["pi_1"]}"#;
+    let second = segno
+        .upload(&format!(
+            "200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+    assert!(second.contains(r#""playInstanceId":"pi_1""#), "{second}");
     let sent = async {
         while std::fs::read(&file).unwrap() != b"[]" {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -436,20 +443,19 @@ async fn a_list_that_changes_while_it_is_read() {
     assert_eq!(ids, (0..123).map(|id| format!("ar_{id}")).collect::<Vec<_>>());
 }
 
-/// REQ-BRW-12: only the version that the user has seen is deleted.
+/// REQ-BRW-12: playlists are deleted last-write-wins in Connect v2.
 #[tokio::test]
 async fn a_playlist_is_deleted_as_it_was_seen() {
     let (segno, client, _updates) = Segno::start().await;
     let problem = |code: &str| format!(r#"{{"code":"{code}"}}"#);
     for (status, body, expected) in [
         ("204 No Content", String::new(), Ok::<_, ReadError>(true)),
-        ("409 Conflict", problem("version_conflict"), Ok(false)),
         ("404 Not Found", problem("not_found"), Ok(true)),
         ("403 Forbidden", problem("forbidden"), Err(ReadError::Failed)),
     ] {
         let deleting = client.library().delete_playlist("pl_1", 7);
         let request = segno.answer("playlists/pl_1", status, "", &body).await;
-        assert!(request.starts_with("DELETE ") && request.contains("if-match: \"7\""), "{request}");
+        assert!(request.starts_with("DELETE "), "{request}");
         assert_eq!(within(deleting).await, expected);
     }
 }
@@ -468,7 +474,7 @@ async fn lists_of_albums_follow_the_resume_points() {
     };
     let event = |id: u64, kind: &str, data: &str| {
         Message::text(format!(
-            r#"{{"id":{id},"type":"{kind}","serverTime":"2026-12-22T04:00:01Z","data":{data}}}"#
+            r#"{{"id":"{id}","type":"{kind}","serverTime":"2026-12-22T04:00:01Z","data":{data}}}"#
         ))
     };
     let list =
@@ -530,11 +536,17 @@ async fn new_songs_in_the_queue_are_read_by_their_ids() {
         let song =
             |id: &str| format!(r#"{{"id":"{id}","title":"{id}","artistName":"Miles","durationMs":1000}}"#);
         let queue = |ids: &[&str]| {
+            let entries: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| format!(r#"{{"entryId":"e_{i}","songId":"{id}","albumId":"al_1"}}"#))
+                .collect();
             let songs: Vec<_> = ids.iter().map(|id| format!(r#""{id}":{}"#, song(id))).collect();
             format!(
-                r#"{{"id":"q_1","items":["{}"],"currentIndex":0,"positionMs":0,"positionMsAt":0,"state":"paused",
+                r#"{{"id":"q_1","itemsVersion":9,"entries":[{}],"playback":{{"entryId":"e_0","songId":"{}","index":0,"positionMs":0,"playInstanceId":"pi_1"}},"positionMsAt":0,"state":"paused",
                 "version":9,"songs":{{{}}}}}"#,
-                ids.join(r#"",""#),
+                entries.join(","),
+                ids[0],
                 songs.join(",")
             )
         };
@@ -545,7 +557,10 @@ async fn new_songs_in_the_queue_are_read_by_their_ids() {
         };
         segno.answer("queues/q_1?include=songs", "200 OK", "", &queue(&["so_1"])).await;
         assert_eq!(shown(&mut updates).await, 1);
-        let two = live(43, 8).replace(r#"["so_1"]"#, r#"["so_1","so_2"]"#);
+        let two = live(43, 8).replace(
+            r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"}]"#,
+            r#"[{"entryId":"e_1","songId":"so_1","albumId":"al_1"},{"entryId":"e_2","songId":"so_2","albumId":"al_1"}]"#,
+        );
         socket.send(Message::text(two)).await.unwrap();
         let by_ids = "songs?ids=so_2";
         if is_old {
@@ -574,8 +589,12 @@ async fn the_list_of_queues_is_kept_current() {
             break queues.iter().map(|queue| queue.id.clone()).collect::<Vec<_>>();
         }
     };
-    let event = |id: u32, kind: &str| Message::text(format!(r#"{{"id":{id},"type":"{kind}","data":{{}}}}"#));
-    let path = "queues?fields=runs&limit=50";
+    let event = |id: u32, kind: &str| {
+        Message::text(format!(
+            r#"{{"id":"{id}","type":"{kind}","serverTime":"2026-12-22T04:00:01Z","data":{{}}}}"#
+        ))
+    };
+    let path = "queues?include=runs&limit=50";
     let request = segno.answer(path, "200 OK", "etag: one\r\n", &list(&["a"])).await;
     assert!(!request.contains("if-none-match"), "{request}");
     assert_eq!(shown(&mut updates).await, ["a"], "an empty queue is not listed");
@@ -721,7 +740,7 @@ async fn says_when_the_versions_do_not_fit() {
     };
     let refuse = async || {
         segno.answer("events", "400 Bad Request", "", r#"{"code":"no_such_thing"}"#).await;
-        segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[2,3]}"#).await;
+        segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[3,4]}"#).await;
     };
     refuse().await;
     assert!(matches!(next(&mut updates).await, Update::Versions(Versions::AppTooOld)));
@@ -734,7 +753,7 @@ async fn says_when_the_versions_do_not_fit() {
 
     let (mut socket, _) = segno.accept().await;
     socket.send(Message::text(HELLO)).await.unwrap();
-    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[1,2]}"#).await;
+    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[2,3]}"#).await;
     assert!(matches!(next(&mut updates).await, Update::Connection(Connection::Online)));
     assert!(matches!(next(&mut updates).await, Update::Versions(Versions::Fit)));
 
@@ -742,7 +761,7 @@ async fn says_when_the_versions_do_not_fit() {
     drop(socket);
     let (mut socket, _) = segno.accept().await;
     socket.send(Message::text(HELLO)).await.unwrap();
-    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[2]}"#).await;
+    segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[3]}"#).await;
     loop {
         match next(&mut updates).await {
             Update::Versions(versions) => break assert_eq!(versions, Versions::AppTooOld),
@@ -772,7 +791,7 @@ async fn an_album_goes_into_the_queue_before_the_song_after_it() {
     while edits.len() < 2 {
         let (socket, request) = segno.edit().await;
         edits.push(request);
-        reply(socket, "200 OK", "", r#"{"outcome":"applied"}"#).await;
+        reply(socket, "200 OK", "", r#"{"liveRevision":45}"#).await;
     }
     assert!(edits[0].contains(r#"["a","b"]"#) && edits[1].contains(r#"["so_9"]"#), "{edits:?}");
 }

@@ -1,194 +1,242 @@
-//! How a press looks on the wire (§7.9.5, §7.9.7).
+//! Maps desktop `Press` actions into `segno_core::api::LiveCommand`s.
 
-use serde_json::{Value, json};
+use segno_core::api::{InsertAt, LiveCommand};
 
 use crate::{
-    api::Repeat,
+    api::Queue,
     machine::{
-        edit::{Edit, Songs},
-        holder::{Body, Cause, Place, Write},
-        lane::{ArtistOrder, Load, Press},
+        edit::{Edit, Place, Songs},
+        lane::{Load, Notice, Press},
     },
 };
 
-/// `PATCH /queues/{id}/playback` (§7.6): the body and the headers.
-pub fn playback(write: &Write) -> (Value, Vec<(&'static str, String)>) {
-    let at = |place: &Place| json!({ "currentIndex": place.index, "songId": place.song_id, "positionMs": place.ms });
-    let mut body = match &write.body {
-        Body::Track { place, .. } | Body::Paused(Some(place)) | Body::Finished(place) => at(place),
-        Body::Seek { ms } | Body::Heartbeat { ms } => json!({ "positionMs": ms }),
-        Body::Paused(None) | Body::Playing => json!({}),
-    };
-    let more = match &write.body {
-        Body::Track { cause, playing, .. } => {
-            json!({ "kind": "track", "cause": name(*cause), "state": if *playing { "playing" } else { "paused" } })
-        }
-        Body::Seek { .. } => json!({ "kind": "seek" }),
-        Body::Heartbeat { .. } => json!({ "kind": "heartbeat" }),
-        Body::Paused(_) => json!({ "kind": "state", "state": "paused" }),
-        Body::Playing => json!({ "kind": "state", "state": "playing" }),
-        Body::Finished(_) => {
-            json!({ "kind": "state", "state": "stopped", "finished": true, "release": true })
-        }
-    };
-    if let (Some(body), Value::Object(more)) = (body.as_object_mut(), more) {
-        body.extend(more);
-    }
-    let mut headers = vec![("Segno-Lease", write.lease_id.clone())];
-    headers.extend(write.if_match.map(|version| ("If-Match", format!("\"{version}\""))));
-    if let Some((id, error)) = &write.command {
-        headers.push(("Segno-Command", id.clone()));
-        headers.extend(error.map(|error| ("Segno-Command-Error", error.into())));
-    }
-    (body, headers)
-}
-
-fn name(cause: Cause) -> &'static str {
-    match cause {
-        Cause::Auto => "auto",
-        Cause::Next => "next",
-        Cause::Previous => "previous",
-        Cause::Jump => "jump",
-        Cause::Repeat => "repeat",
-        Cause::Resume => "resume",
-    }
-}
-
-/// The path and the body of the request.
-pub fn request(press: &Press, id: &str) -> (&'static str, Value) {
-    if let Press::Transfer { device_id } = press {
-        return ("live/transfer", json!({ "commandId": id, "toDeviceId": device_id }));
-    }
-    let (path, mut body) = match press {
-        Press::Edit(change) => ("live/edit", edit(change)),
-        press => ("live/command", action(press)),
-    };
-    body["commandId"] = id.into();
-    (path, body)
-}
-
-fn action(press: &Press) -> Value {
-    match press {
-        Press::Play => json!({ "action": "play" }),
-        Press::PlayHere => json!({ "action": "play", "target": "here" }),
-        Press::Pause => json!({ "action": "pause" }),
-        Press::Next => json!({ "action": "next" }),
-        Press::Previous => json!({ "action": "previous" }),
-        Press::Seek { position_ms } => json!({ "action": "seek", "positionMs": position_ms }),
-        Press::Jump { index, song_id } => json!({ "action": "jump", "index": index, "songId": song_id }),
-        Press::Load { what, index, position_ms } => {
-            let mut body = load(what);
-            body["action"] = "load".into();
-            // A station and an artist have a place of their own.
-            if !matches!(what, Load::Station(_) | Load::Artist { .. }) {
-                body["index"] = (*index).into();
-                body["positionMs"] = (*position_ms).into();
+/// Translates a desktop `Press` into a Connect v2 `LiveCommand`.
+/// Returns `Ok(None)` for `Press::PauseHere` (handled locally via `Event::PauseHere`),
+/// or `Err(Notice::QueueChanged)` if an index/song edit cannot be matched to the current queue entries.
+pub(crate) fn to_live_command(press: &Press, queue: Option<&Queue>) -> Result<Option<LiveCommand>, Notice> {
+    let cmd = match press {
+        Press::Play => LiveCommand::play(false),
+        Press::PlayHere => LiveCommand::play(true),
+        Press::Pause => LiveCommand::Pause,
+        Press::PauseHere => return Ok(None),
+        Press::Next => LiveCommand::Next,
+        Press::Previous => LiveCommand::Previous,
+        Press::Seek { position_ms } => LiveCommand::Seek { position_ms: *position_ms },
+        Press::Jump { index, song_id } => {
+            let entry_id = match queue {
+                Some(q) => Some(
+                    q.entries
+                        .get(*index)
+                        .filter(|e| e.song_id == *song_id)
+                        .ok_or(Notice::QueueChanged)?
+                        .entry_id
+                        .clone(),
+                ),
+                None => None,
+            };
+            LiveCommand::Jump {
+                entry_id,
+                song_id: Some(song_id.clone()),
+                index: Some(*index),
+                position_ms: None,
+                target_here: false,
+                target: None,
             }
-            body
         }
-        Press::New => json!({ "action": "new" }),
-        Press::Switch { queue_id, index, here } => {
-            let mut body = json!({ "action": "switch", "queueId": queue_id });
-            if let Some(index) = index {
-                body["index"] = (*index).into();
+        Press::Load { what, index, position_ms } => match what {
+            Load::Album(id) => LiveCommand::load_album(id.clone(), Some(*index), Some(*position_ms), false),
+            Load::Playlist(id) => {
+                LiveCommand::load_playlist(id.clone(), Some(*index), Some(*position_ms), false)
             }
-            if *here {
-                body["target"] = "here".into();
+            Load::Station(id) => LiveCommand::load_station(id.clone(), false),
+            Load::Songs { ids, name } => {
+                LiveCommand::load_songs(ids.clone(), name.clone(), Some(*index), Some(*position_ms), false)
             }
-            body
-        }
-        Press::SkipAlbum => json!({ "action": "skipAlbum" }),
-        Press::Dislike { album_id: Some(album) } => json!({ "action": "dislike", "albumId": album }),
-        Press::Dislike { album_id: None } => json!({ "action": "dislike" }),
-        Press::Shuffle(on) => json!({ "action": "shuffle", "on": on }),
-        Press::Repeat(mode) => json!({ "action": "repeat", "mode": repeat(*mode) }),
-        // These have endpoints of their own, see `request`.
-        Press::Transfer { .. } | Press::Edit(_) => json!({}),
-        // Never sent: the machine carries it out alone.
-        Press::PauseHere => json!({}),
-    }
+            Load::Artist { id, order, shuffle } => {
+                LiveCommand::load_artist(id.clone(), Some((*order).into()), *shuffle, false)
+            }
+        },
+        Press::New => LiveCommand::NewQueue {
+            name: None,
+            song_ids: None,
+            index: None,
+            position_ms: None,
+            target_here: false,
+            target: None,
+        },
+        Press::Switch { queue_id, index, here } => LiveCommand::Switch {
+            queue_id: queue_id.clone(),
+            index: *index,
+            position_ms: None,
+            target_here: *here,
+            target: None,
+        },
+        Press::SkipAlbum => LiveCommand::SkipAlbum,
+        Press::Dislike { album_id } => LiveCommand::Dislike { album_id: album_id.clone() },
+        Press::Shuffle(enabled) => LiveCommand::SetShuffle { enabled: *enabled },
+        Press::Repeat(mode) => LiveCommand::SetRepeat { mode: (*mode).into() },
+        Press::Transfer { device_id } => LiveCommand::Transfer { to_device_id: device_id.clone() },
+        Press::Edit(edit) => edit_command(edit, queue)?,
+    };
+    Ok(Some(cmd))
 }
 
-fn load(what: &Load) -> Value {
-    match what {
-        Load::Album(id) => json!({ "albumId": id }),
-        Load::Playlist(id) => json!({ "playlistId": id }),
-        Load::Station(id) => json!({ "stationId": id }),
-        Load::Songs { ids, name: Some(name) } => json!({ "songIds": ids, "name": name }),
-        Load::Songs { ids, name: None } => json!({ "songIds": ids }),
-        Load::Artist { id, order, shuffle } => {
-            json!({ "artistId": id, "order": artist_order(*order), "shuffle": shuffle })
+fn edit_command(edit: &Edit, queue: Option<&Queue>) -> Result<LiveCommand, Notice> {
+    match edit {
+        Edit::Append(songs) => Ok(insert_command(songs, None, None, Some(InsertAt::End))),
+        Edit::PlayNext(songs) => Ok(insert_command(songs, None, None, Some(InsertAt::Next))),
+        Edit::Insert { songs, place } => {
+            let (after_entry_id, at) = resolve_gap(place, queue)?;
+            Ok(insert_command(songs, None, after_entry_id, at))
         }
-    }
-}
-
-fn edit(edit: &Edit) -> Value {
-    let (op, songs) = match edit {
-        Edit::Append(songs) => ("append", songs),
-        Edit::PlayNext(songs) => ("playNext", songs),
-        Edit::Insert { songs, .. } => ("insert", songs),
         Edit::Remove { indices, song_ids } => {
-            return json!({ "op": "remove", "indices": indices, "songIds": song_ids });
+            let queue = queue.ok_or(Notice::QueueChanged)?;
+            let entry_ids = resolve_entries(queue, indices, song_ids)?;
+            Ok(LiveCommand::EditRemove {
+                base_items_version: None,
+                entry_id: None,
+                entry_ids: Some(entry_ids),
+            })
         }
         Edit::Move { indices, song_ids, to } => {
-            return json!({ "op": "move", "indices": indices, "songIds": song_ids, "at": to });
+            let queue = queue.ok_or(Notice::QueueChanged)?;
+            let entry_ids = resolve_entries(queue, indices, song_ids)?;
+            Ok(LiveCommand::EditMove {
+                base_items_version: Some(queue.items_version),
+                entry_id: None,
+                entry_ids: Some(entry_ids),
+                to_index: *to,
+            })
         }
-    };
-    let mut body = match songs {
-        Songs::Ids(ids) => json!({ "songIds": ids }),
-        Songs::Artist { id, order, shuffle } => {
-            json!({ "artistId": id, "order": artist_order(*order), "shuffle": shuffle })
-        }
-        // Never sent: the machine asks for their songs first.
-        Songs::Album(_) | Songs::Disc { .. } | Songs::Playlist(_) => json!({}),
-    };
-    body["op"] = op.into();
-    if let Edit::Insert { place, .. } = edit {
-        body["at"] = place.at.into();
-        // An empty id stands for the end of the list.
-        body["songId"] = place.after.as_deref().unwrap_or_default().into();
-    }
-    body
-}
-
-fn artist_order(order: ArtistOrder) -> &'static str {
-    match order {
-        ArtistOrder::Discography => "discography",
-        ArtistOrder::Newest => "newest",
-        ArtistOrder::Best => "best",
     }
 }
 
-fn repeat(mode: Repeat) -> &'static str {
-    match mode {
-        Repeat::Off => "off",
-        Repeat::All => "all",
-        Repeat::One => "one",
+fn insert_command(
+    songs: &Songs,
+    base_items_version: Option<u64>,
+    after_entry_id: Option<String>,
+    at: Option<InsertAt>,
+) -> LiveCommand {
+    let (song_ids, artist_id, order, shuffle) = match songs {
+        Songs::Ids(ids) => (Some(ids.clone()), None, None, false),
+        Songs::Artist { id, order, shuffle } => (None, Some(id.clone()), Some((*order).into()), *shuffle),
+        // Album / Disc / Playlist are resolved to Songs::Ids by `Adding` before reaching here.
+        Songs::Album(_) | Songs::Disc { .. } | Songs::Playlist(_) => (Some(Vec::new()), None, None, false),
+    };
+    LiveCommand::EditInsert {
+        base_items_version,
+        after_entry_id,
+        at,
+        song_id: None,
+        song_ids,
+        artist_id,
+        order,
+        shuffle,
     }
+}
+
+fn resolve_gap(place: &Place, queue: Option<&Queue>) -> Result<(Option<String>, Option<InsertAt>), Notice> {
+    if place.after.is_none() {
+        return Ok((None, Some(InsertAt::End)));
+    }
+    let Some(queue) = queue else {
+        return Ok((None, Some(InsertAt::End)));
+    };
+    let found = place.find(&queue.items).ok_or(Notice::QueueChanged)?;
+    if found.after.is_none() {
+        return Ok((None, Some(InsertAt::End)));
+    }
+    if found.at == 0 {
+        return Ok((None, Some(InsertAt::Start)));
+    }
+    let prev = queue.entries.get(found.at - 1).ok_or(Notice::QueueChanged)?;
+    Ok((Some(prev.entry_id.clone()), None))
+}
+
+fn resolve_entries(queue: &Queue, indices: &[usize], song_ids: &[String]) -> Result<Vec<String>, Notice> {
+    let mut ids = Vec::with_capacity(indices.len());
+    for (&index, song_id) in indices.iter().zip(song_ids) {
+        let entry = queue.entries.get(index).filter(|e| e.song_id == *song_id).ok_or(Notice::QueueChanged)?;
+        ids.push(entry.entry_id.clone());
+    }
+    if ids.is_empty() {
+        return Err(Notice::QueueChanged);
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::list_answer;
 
     #[test]
-    fn a_playback_write_has_its_lease_and_what_it_answers() {
-        let write = Write {
-            queue_id: "q_1".into(),
-            lease_id: "ls_1".into(),
-            if_match: Some(7),
-            body: Body::Heartbeat { ms: 5 },
-            command: Some(("c_1".into(), Some("no_audio"))),
-        };
-        let (body, headers) = playback(&write);
-        assert_eq!(body, json!({ "kind": "heartbeat", "positionMs": 5 }));
-        let headers: Vec<_> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
-        let wanted = [
-            ("Segno-Lease", "ls_1"),
-            ("If-Match", "\"7\""),
-            ("Segno-Command", "c_1"),
-            ("Segno-Command-Error", "no_audio"),
-        ];
-        assert_eq!(headers, wanted);
+    fn maps_edits_to_entry_ids_and_positions() {
+        let queue = list_answer("abc", "xxx", serde_json::json!({ "itemsVersion": 5 })).queue;
+        let rm = to_live_command(
+            &Press::Edit(Edit::Remove { indices: vec![1], song_ids: vec!["b".into()] }),
+            Some(&queue),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            rm,
+            LiveCommand::EditRemove {
+                base_items_version: None,
+                entry_id: None,
+                entry_ids: Some(vec!["e_1".into()]),
+            }
+        );
+
+        let mv = to_live_command(
+            &Press::Edit(Edit::Move { indices: vec![2], song_ids: vec!["c".into()], to: 0 }),
+            Some(&queue),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            mv,
+            LiveCommand::EditMove {
+                base_items_version: Some(5),
+                entry_id: None,
+                entry_ids: Some(vec!["e_2".into()]),
+                to_index: 0,
+            }
+        );
+
+        let ins = to_live_command(
+            &Press::Edit(Edit::Insert {
+                songs: Songs::Ids(vec!["x".into()]),
+                place: Place::new(&queue.items, 2),
+            }),
+            Some(&queue),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            ins,
+            LiveCommand::EditInsert {
+                base_items_version: None,
+                after_entry_id: Some("e_1".into()),
+                at: None,
+                song_id: None,
+                song_ids: Some(vec!["x".into()]),
+                artist_id: None,
+                order: None,
+                shuffle: false,
+            }
+        );
+
+        let stale = to_live_command(
+            &Press::Edit(Edit::Remove { indices: vec![1], song_ids: vec!["z".into()] }),
+            Some(&queue),
+        );
+        assert_eq!(stale, Err(Notice::QueueChanged));
+    }
+
+    #[test]
+    fn maps_play_and_pause_here() {
+        assert_eq!(to_live_command(&Press::PlayHere, None), Ok(Some(LiveCommand::play(true))));
+        assert_eq!(to_live_command(&Press::PauseHere, None), Ok(None));
     }
 }

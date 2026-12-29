@@ -131,7 +131,7 @@ fn state(view: &LiveView) -> Option<(usize, QueueState)> {
 }
 
 fn holder(view: &LiveView) -> Option<&str> {
-    Some(view.queue.as_ref()?.lease.as_ref()?.device_name.as_str())
+    Some(view.active_player.as_ref()?.device_name.as_str())
 }
 
 const ME: Option<&str> = Some("Segno player test");

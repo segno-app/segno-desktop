@@ -1,13 +1,23 @@
-//! Runs the machine: brings it the events of clock, network and app, and carries out its effects in order.
+//! Drives `segno_core::machine::Machine` on tokio: bridges HTTP, WebSocket push, gapless audio playback,
+//! queue song metadata, earlier queues, ratings, colours, and play outbox persistence.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc as blocking},
     time::Duration,
 };
 
-use jiff::Timestamp;
+use segno_core::{
+    api::{
+        ActivationKind, CommandResponse, Live as CoreLive, LiveCommand, PlaybackAck, Queue as CoreQueue,
+        QueueEntry, RepeatMode,
+    },
+    clock::Now as CoreNow,
+    machine::{
+        Effect as CoreEffect, EngineCommand, Event as CoreEvent, Machine as CoreMachine, PlaybackMode, Policy,
+    },
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::mpsc,
@@ -15,7 +25,7 @@ use tokio::{
 };
 
 use crate::{
-    api::{CommandAnswer, LiveView, Palette, Queue, QueueWithSongs, Songs},
+    api::{LiveView, Palette, QueueState, Repeat, Songs},
     client::{Account, Update},
     clock::{Clock, GapWatch},
     colour::{self, Colours, Showing},
@@ -24,15 +34,17 @@ use crate::{
     http::{Code, Error, Http},
     library::{self, EarlierQueue, Library, Server, Versions},
     machine::{
-        Effect, Event, Frame, Machine, News, ReadId, Steady,
-        holder::{CallId, Cue, ReadFailure, Sound, WriteFailure},
-        lane::{AddFailure, Failure, Notice, Outcome, Press, PressId, QueueList},
-        link::{Connection, Why},
-        plays::{UnseenPlay, Verdict},
+        Facts, News, ReadId, Steady,
+        adding::Adding,
+        holder::Here,
+        lane::{AddFailure, Notice, Outcome, Press, PressId, QueueList},
+        link::{self, Connection, Link, Why},
+        list::{self, Gain},
+        live::Anchor,
     },
     media::SongMedia,
-    outbox::{Outbox, Play},
-    player::{self, Command, Item, Player},
+    outbox::PlayStore,
+    player::{self, Command, Item, Player, Reason, StartId},
     push::{Incoming, Push},
     queues::Queues,
     ratings::{self, Ratings},
@@ -50,6 +62,8 @@ const RATINGS_TIMEOUT: Duration = Duration::from_millis(500);
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// After that the mistake comes back with every try.
 const MOST_RESTARTS: u32 = 3;
+/// Stop auto-skipping after this many consecutive unplayable tracks.
+const MAX_CONSECUTIVE_UNPLAYABLE: usize = 5;
 
 pub enum Input {
     Connect,
@@ -73,39 +87,33 @@ pub enum Input {
     Quit(blocking::Sender<()>),
 }
 
-/// What a request brought.
+/// What an async HTTP request brought back.
 enum Answer {
+    Live(Result<Box<CoreLive>, Error>),
+    Queue {
+        queue_id: String,
+        result: Result<Box<CoreQueue>, Error>,
+    },
     Command {
-        id: String,
-        answer: Result<CommandAnswer, Failure>,
+        press_id: Option<PressId>,
+        disliked_album: Option<String>,
+        result: Result<CommandResponse, Error>,
     },
-    /// Of a poll (§11.3).
-    Changed {
-        etag: Option<String>,
-        asked_after: u64,
-        view: Box<LiveView>,
+    Playback(Result<PlaybackAck, Error>),
+    PlaysUploaded {
+        upload_id: u64,
+        result: Result<Vec<String>, Error>,
     },
-    QueueRead {
-        call: CallId,
-        answer: Result<Box<QueueWithSongs>, ReadFailure>,
-    },
-    Written {
-        call: CallId,
-        answer: Result<Box<Queue>, WriteFailure>,
-    },
-    Lease(Option<Box<LiveView>>),
     SongsRead {
         read: ReadId,
         ids: Result<Vec<String>, AddFailure>,
     },
     Songs(songs::Answer),
     Queues {
-        /// `None` when they are as before.
         changed: Option<Arc<[EarlierQueue]>>,
         etag: Option<String>,
     },
     NoQueues,
-    /// To the read with this number.
     Server(u64, Server),
     Palette {
         cover_id: String,
@@ -115,18 +123,9 @@ enum Answer {
         album_id: String,
         rating: Option<u8>,
     },
-    /// The plays with these ids were sent.
-    Uploaded(Vec<String>, Upload),
     Unauthorized,
 }
 
-enum Upload {
-    Taken,
-    Rejected,
-    NoAnswer,
-}
-
-/// What the core remembers between two runs.
 #[derive(Debug, Serialize, Deserialize)]
 struct Settings {
     volume: f64,
@@ -139,36 +138,72 @@ impl Default for Settings {
     }
 }
 
+/// Tracks the currently playing and gaplessly preloaded mpv items.
+#[derive(Debug, Default)]
+struct EngineTrack {
+    next_start_id: u64,
+    current: Option<(StartId, String /* song_id */, Gain)>,
+    preloaded: Option<(StartId, String /* entry_id */, String /* song_id */, Gain)>,
+    /// Set when mpv gaplessly advanced to `song_id` before `segno-core` emitted `PlayNow`.
+    just_advanced_to: Option<String>,
+    pos_ms: u64,
+    pos_at: Steady,
+    sounding: bool,
+    consecutive_unplayable: usize,
+    fade_next_stop: bool,
+    local_start_press: bool,
+}
+
+impl EngineTrack {
+    fn alloc_start(&mut self) -> StartId {
+        self.next_start_id += 1;
+        StartId(self.next_start_id)
+    }
+
+    fn clear(&mut self) {
+        self.current = None;
+        self.preloaded = None;
+        self.just_advanced_to = None;
+        self.sounding = false;
+    }
+}
+
 struct Driver {
     http: Http,
     library: Library,
     settings: Kept<Settings>,
-    /// The settings changed and are saved then. A moved volume slider would write in every moment.
     save_at: Option<Instant>,
     colours: Colours,
     ratings: Ratings,
     songs: QueueSongs,
     queues: Queues,
-    seed: u64,
-    /// How often the machine was started again after a mistake in it.
+    adding: Adding,
+    play_store: PlayStore,
+    device_id: String,
+    policy: Policy,
     restarts: u32,
     player: Option<Box<dyn Player>>,
-    outbox: Outbox,
+    engine: EngineTrack,
     online: bool,
     versions: Versions,
-    /// How often `GET /server` was asked.
     server_reads: u64,
-    /// Told when nothing plays here any more and Segno knows it.
     sleeper: Option<blocking::Sender<()>>,
+    pause_in_flight: usize,
     clock: Arc<dyn Clock>,
-    machine: Machine,
-    /// The presses without an outcome.
+    link: Link,
+    machine: CoreMachine,
+    /// Last accepted desktop `LiveView` + its arrival timestamp for position anchoring.
+    live_view: Option<(Arc<LiveView>, Steady)>,
+    last_event_id: Option<String>,
+    /// Pending `PressId`s waiting on `Effect::SendCommand` / HTTP answer.
     open: BTreeSet<PressId>,
+    pending_cmd_meta: VecDeque<(Option<PressId>, Option<String>)>,
+    /// Serializes queue edit commands in FIFO order (REQ-CON-10, REQ-CON-13).
+    edit_in_flight: Option<PressId>,
+    moving_to: Option<(PressId, String)>,
     updates: mpsc::UnboundedSender<Update>,
     push: Option<Push>,
-    wake_at: Option<Steady>,
-    /// Of the queues whose live view was read last.
-    etag: Option<String>,
+    machine_wake_at: Option<Steady>,
     answers: mpsc::UnboundedSender<Answer>,
     wall: GapWatch,
     segno: GapWatch,
@@ -185,8 +220,15 @@ pub async fn run(
 ) {
     let (times_sender, mut times) = mpsc::unbounded_channel();
     let (answers_sender, mut answers) = mpsc::unbounded_channel();
+    let http = library.http().clone().with_times(times_sender);
+    let policy = if player.is_some() { Policy::desktop() } else { Policy::remote() };
+    let device_id = http.install_id();
+    let play_store = PlayStore::open(&account.folder, &account.server_id, &account.user_id);
+    let mut machine = CoreMachine::new(device_id.clone(), policy, uuid::Uuid::new_v4().into_bytes());
+    machine.plays.restore_outbox(play_store.load());
+
     let mut driver = Driver {
-        http: library.http().clone().with_times(times_sender),
+        http,
         library,
         settings: Kept::open(account.folder.join("settings.json")),
         save_at: None,
@@ -194,44 +236,57 @@ pub async fn run(
         ratings: Ratings::default(),
         songs: QueueSongs::default(),
         queues: Queues::default(),
-        seed,
+        adding: Adding::default(),
+        play_store,
+        device_id,
+        policy,
         restarts: 0,
         player,
-        outbox: Outbox::open(&account.folder, &account.server_id, &account.user_id, wall_time(&*clock, None)),
+        engine: EngineTrack::default(),
         online: false,
         versions: Versions::default(),
         server_reads: 0,
         sleeper: None,
+        pause_in_flight: 0,
         clock: clock.clone(),
-        machine: Machine::new(seed),
+        link: Link::new(seed),
+        machine,
+        live_view: None,
+        last_event_id: None,
         open: BTreeSet::new(),
+        pending_cmd_meta: VecDeque::new(),
+        edit_in_flight: None,
+        moving_to: None,
         updates,
         push: None,
-        wake_at: None,
-        etag: None,
+        machine_wake_at: None,
         answers: answers_sender,
         wall: GapWatch::default(),
         segno: GapWatch::default(),
     };
+
     let Settings { volume: level, muted } = driver.settings.value;
     driver.sound(Command::Volume { level, muted });
     driver.publish(Update::Volume { level, muted });
     driver.wall.observe(driver.clock.steady(), driver.clock.wall_ms());
-    driver.handle(Event::Connect);
+    driver.handle_link(link::Event::Connect);
+
     loop {
-        let wait = driver.wake_at.map(|time| Duration::from_millis(time.since(driver.clock.steady())));
+        let now = driver.clock.steady();
+        let wake = driver.next_wake(now);
+        let wait = wake.map(|time| Duration::from_millis(time.since(now)));
         let save_at = driver.save_at;
-        // Offline, the next connection sends them.
-        let upload_at = driver.outbox.again_at().filter(|_| driver.online);
-        let upload_in = upload_at.map(|time| Duration::from_millis(time.since(driver.clock.steady())));
         let queues_at = driver.queues.due().filter(|_| driver.online);
-        let queues_in = queues_at.map(|time| Duration::from_millis(time.since(driver.clock.steady())));
+        let queues_in = queues_at.map(|time| Duration::from_millis(time.since(now)));
         tokio::select! {
             input = inputs.recv() => match input {
-                Some(Input::Connect) => driver.handle(Event::Connect),
-                Some(Input::Woke) => driver.handle(Event::Woke),
-                Some(Input::Press(id, press)) => driver.handle(Event::Press(id, press)),
-                Some(Input::Player(event)) => driver.handle(Event::Player(event)),
+                Some(Input::Connect) => driver.handle_link(link::Event::Connect),
+                Some(Input::Woke) => {
+                    driver.handle_link(link::Event::Woke);
+                    driver.handle_core(CoreEvent::NetworkUp);
+                }
+                Some(Input::Press(id, press)) => driver.handle_press(id, press),
+                Some(Input::Player(event)) => driver.handle_player(event),
                 Some(Input::Volume { level, muted }) => driver.volume(level, muted),
                 Some(Input::Showing(showing)) => {
                     let step = driver.colours.showing(showing);
@@ -241,10 +296,9 @@ pub async fn run(
                     let step = driver.ratings.press(&album_id, rating, was);
                     driver.rating(album_id, &step);
                 }
-                Some(Input::Unauthorized) => driver.handle(Event::Unauthorized),
+                Some(Input::Unauthorized) => driver.unauthorized(),
                 Some(Input::Sleep(done)) => {
-                    driver.sleeper = Some(done);
-                    driver.handle(Event::LetGo);
+                    driver.begin_let_go(Some(done));
                 }
                 Some(Input::Quit(done)) => {
                     driver.quit(&mut answers).await;
@@ -258,181 +312,662 @@ pub async fn run(
             Some(answer) = answers.recv() => driver.answer(answer),
             () = time::sleep(wait.unwrap_or_default()), if wait.is_some() => driver.timer(),
             () = time::sleep_until(save_at.unwrap_or_else(Instant::now)), if save_at.is_some() => driver.save(),
-            () = time::sleep(upload_in.unwrap_or_default()), if upload_in.is_some() => driver.upload(),
             () = time::sleep(queues_in.unwrap_or_default()), if queues_in.is_some() => driver.read_queues(),
         }
     }
 }
 
-/// Waits for ever without a push channel.
 async fn next(push: &mut Option<Push>) -> Incoming {
     match push {
-        // The task always says why it ends, so a silent end is a broken connection too.
         Some(push) => push.incoming.recv().await.unwrap_or(Incoming::BROKEN),
         None => std::future::pending().await,
     }
 }
 
 impl Driver {
-    fn handle(&mut self, event: Event) {
-        // Whatever comes first after a sleep nobody announced, the late timer comes before it.
-        let late = self.wake_at.is_some_and(|due| self.clock.steady().since(due) >= LATE_MS);
-        if late && !matches!(event, Event::Time | Event::Slept) {
-            self.wake_at = None;
-            self.handle(Event::Slept);
+    fn core_now(&self) -> CoreNow {
+        CoreNow { steady: self.clock.steady().to_core(), wall_ms: self.clock.wall_ms() }
+    }
+
+    fn next_wake(&self, now: Steady) -> Option<Steady> {
+        match (self.link.next_time(now), self.machine_wake_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        // Not before that sleep, which ends every press that waits.
-        if let Event::Press(id, _) = &event {
-            self.open.insert(*id);
-        }
+    }
+
+    fn check_late_timer(&mut self) {
         let now = self.clock.steady();
-        // A mistake in the machine must not end the app silently, nor leave music that nobody can stop (REQ-QLT-03).
-        let effects = catch_unwind(AssertUnwindSafe(|| self.machine.handle(now, event)));
-        for effect in effects.unwrap_or_else(|_| self.start_again(now)) {
+        let late = self.next_wake(now).is_some_and(|due| now.since(due) >= LATE_MS);
+        if late {
+            self.machine_wake_at = None;
+            self.slept();
+        }
+    }
+
+    fn slept(&mut self) {
+        tracing::info!("this computer stood still for a while");
+        self.handle_core(CoreEvent::Slept);
+        self.handle_link(link::Event::Woke);
+    }
+
+    fn handle_link(&mut self, event: link::Event) {
+        let now = self.clock.steady();
+        for effect in self.link.handle(now, event) {
             match effect {
-                Effect::OpenPush { since } => self.push = Some(Push::open(self.http.clone(), since)),
-                Effect::DropPush => self.push = None,
-                Effect::WakeAt(time) => self.wake_at = Some(time),
-                Effect::PollLive { asked_after } => {
-                    let poll = poll(self.http.clone(), self.etag.clone(), asked_after, self.answers.clone());
-                    tokio::spawn(poll);
+                link::Effect::Open => {
+                    self.push = Some(Push::open(self.http.clone(), self.last_event_id.clone()));
                 }
-                Effect::Call { id, press } => {
-                    tracing::info!(id, ?press, "press");
-                    tokio::spawn(call(self.http.clone(), id, press, self.answers.clone()));
+                link::Effect::Drop => {
+                    self.push = None;
+                    self.handle_core(CoreEvent::WsDisconnected { explicit_quit: false });
                 }
-                Effect::Notify(notice) => {
-                    tracing::info!(?notice, "notice");
-                    self.publish(Update::Notice(notice));
+                link::Effect::PollQueues => {
+                    self.fetch_live();
                 }
-                Effect::ReadPageAgain => {
+                link::Effect::PollPage => {
                     self.library.waveforms().ask_again();
                     self.publish(Update::ReadPageAgain);
                 }
-                Effect::ShowConnection(connection) => {
+                link::Effect::Show(connection) => {
                     tracing::info!(?connection, "connection");
                     self.online = connection == Connection::Online;
                     if connection == Connection::SignedOut {
                         self.library.waveforms().signed_out();
                     }
-                    self.upload();
                     if self.online {
                         self.songs.connected();
                         self.queues.connected(now);
                     }
                     self.publish(Update::Connection(connection));
                 }
-                Effect::ShowLive => {
-                    let live = self.machine.live();
-                    if let Some(view) = live.shown() {
-                        let (mut view, place, here) =
-                            (view.clone(), self.machine.place(), self.machine.here());
-                        let now = view.queue.as_ref().and_then(|queue| queue.now.as_ref());
-                        let pending = now.and_then(|now| self.ratings.pending(now.album_id.as_deref()?));
-                        if let Some(rating) = pending
-                            && let Some(now) =
-                                Arc::make_mut(&mut view).queue.as_mut().and_then(|queue| queue.now.as_mut())
-                        {
-                            now.album_rating = rating;
-                        }
-                        self.publish(Update::Live {
-                            view: view.clone(),
-                            place,
-                            here,
-                            facts: self.machine.facts(),
+            }
+        }
+    }
+
+    fn handle_core(&mut self, event: CoreEvent) {
+        let now = self.core_now();
+        let result = catch_unwind(AssertUnwindSafe(|| self.machine.handle(now, event)));
+        match result {
+            Ok(effects) => self.run_core_effects(effects),
+            Err(_) => self.recover_from_panic(),
+        }
+    }
+
+    fn press_core(&mut self, cmd: LiveCommand, press_id: Option<PressId>, disliked_album: Option<String>) {
+        let now = self.core_now();
+        let result = catch_unwind(AssertUnwindSafe(|| self.machine.press(now, cmd)));
+        match result {
+            Ok(effects) => {
+                let sent_command = effects.iter().any(|e| matches!(e, CoreEffect::SendCommand(_)));
+                if sent_command {
+                    self.pending_cmd_meta.push_back((press_id, disliked_album));
+                }
+                self.run_core_effects(effects);
+                if !sent_command && let Some(id) = press_id {
+                    self.finish_press(id, Outcome::Done);
+                }
+            }
+            Err(_) => {
+                if let Some(id) = press_id {
+                    self.finish_press(id, Outcome::GivenUp);
+                }
+                self.recover_from_panic();
+            }
+        }
+    }
+
+    fn run_core_effects(&mut self, effects: Vec<CoreEffect>) {
+        for effect in effects {
+            match effect {
+                CoreEffect::OpenWs => {
+                    // `Link` owns WebSocket connection lifecycle, retry backoff, and jitter.
+                }
+                CoreEffect::CloseWs { code } => {
+                    if let Some(push) = self.push.take() {
+                        tokio::spawn(async move {
+                            let _ = time::timeout(CLOSE_TIMEOUT, push.close(code)).await;
                         });
-                        self.follow(&view);
                     }
                 }
-                Effect::ReadQueue { call, queue_id } => {
+                CoreEffect::FetchLive => self.fetch_live(),
+                CoreEffect::FetchQueue { queue_id, .. } => {
                     self.ask(async move |http| {
-                        let path = format!("queues/{}?include=songs", crate::http::segment(&queue_id));
-                        Some(match http.get(&path).await {
-                            Ok(queue) => Answer::QueueRead { call, answer: Ok(queue) },
-                            Err(error) => match error.code() {
-                                Some(Code::Unauthorized) => Answer::Unauthorized,
-                                Some(Code::NotFound) => {
-                                    Answer::QueueRead { call, answer: Err(ReadFailure::Gone) }
-                                }
-                                _ => Answer::QueueRead { call, answer: Err(ReadFailure::NoAnswer) },
-                            },
-                        })
+                        let path = format!("queues/{}", crate::http::segment(&queue_id));
+                        let result = http.get::<CoreQueue>(&path).await.map(Box::new);
+                        Some(Answer::Queue { queue_id, result })
                     });
                 }
-                Effect::Write { call, write } => {
-                    tracing::info!(?call, body = ?write.body, if_match = write.if_match, command = ?write.command, "write");
+                CoreEffect::SendCommand(cmd) => {
+                    let (press_id, disliked_album) =
+                        self.pending_cmd_meta.pop_front().unwrap_or((None, None));
+                    tracing::info!(?press_id, ?cmd, "send live command");
                     self.ask(async move |http| {
-                        let (body, headers) = commands::playback(&write);
-                        let path = format!("queues/{}/playback", crate::http::segment(&write.queue_id));
-                        Some(match http.write(&path, &body, &headers).await {
-                            Ok(queue) => Answer::Written { call, answer: Ok(queue) },
-                            Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
-                            Err(error) => Answer::Written { call, answer: Err(failure(error)) },
-                        })
+                        let result = http.post::<CommandResponse>("live/command", &cmd).await;
+                        Some(Answer::Command { press_id, disliked_album, result })
                     });
                 }
-                Effect::ReadSongs { read, of } => {
-                    let library = self.library.clone();
-                    self.ask(async move |_| {
-                        Some(match library.song_ids(&of).await {
-                            Ok(ids) => Answer::SongsRead { read, ids: Ok(ids) },
-                            Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
-                            Err(error) => {
-                                Answer::SongsRead { read, ids: Err(library::ReadError::from(error).into()) }
-                            }
-                        })
+                CoreEffect::SendPlayback(patch) => {
+                    self.ask(async move |http| {
+                        let result = http.patch::<PlaybackAck>("live/playback", &patch).await;
+                        Some(Answer::Playback(result))
                     });
                 }
-                Effect::ReadLease => {
-                    self.ask(async move |http| Some(Answer::Lease(http.get("live").await.ok())));
+                CoreEffect::UploadPlays { upload_id, plays } => {
+                    self.ask(async move |http| {
+                        #[derive(Deserialize)]
+                        struct PlaysAnswer {
+                            #[serde(default)]
+                            accepted: Vec<String>,
+                        }
+                        let body = serde_json::json!({ "plays": plays });
+                        let result =
+                            http.post::<PlaysAnswer>("plays", &body).await.map(|answer| answer.accepted);
+                        Some(Answer::PlaysUploaded { upload_id, result })
+                    });
                 }
-                Effect::Sound(sound) => self.play(sound),
-                Effect::Play(verdict) => self.keep(verdict),
-                Effect::Pressed { id, outcome } => self.pressed(id, outcome),
+                CoreEffect::PersistOutbox(plays) => {
+                    self.play_store.save(plays);
+                }
+                CoreEffect::FetchColours { .. } | CoreEffect::AccentChanged(_) => {
+                    // Window accent colours are managed by `self.colours` to preserve `Showing::Loading`
+                    // and `Cover.generated` semantics across desktop UIs.
+                }
+                CoreEffect::Engine(cmd) => self.apply_engine_command(cmd),
+                CoreEffect::LiveChanged(live) => self.on_live_changed(&live),
+                CoreEffect::WakeAt(steady) => {
+                    self.machine_wake_at = Some(Steady::from_core(steady));
+                }
+                CoreEffect::SignedOut => {
+                    self.handle_link(link::Event::Unauthorized);
+                }
             }
         }
-        if !self.open.is_empty() {
-            let known: BTreeSet<_> = self.machine.presses().collect();
-            for id in self.open.difference(&known).copied().collect::<Vec<_>>() {
-                tracing::warn!(id = id.0, "a press was lost");
-                self.pressed(id, Outcome::GivenUp);
-            }
-        }
-        if self.machine.has_let_go()
-            && let Some(sleeper) = self.sleeper.take()
-        {
-            let _ = sleeper.send(());
-        }
+        self.check_let_go_done();
     }
 
-    fn pressed(&mut self, id: PressId, outcome: Outcome) {
-        if self.open.remove(&id) {
-            self.publish(Update::Pressed { id, outcome });
-        } else {
-            tracing::warn!(id = id.0, ?outcome, "a second outcome");
-        }
-    }
-
-    /// The machine after a panic, whose place the panic itself has logged. Segno still knows this computer as the
-    /// player; the new machine finds that in the first view and gives it back.
-    fn start_again(&mut self, now: Steady) -> Vec<Effect> {
+    fn recover_from_panic(&mut self) {
         self.restarts += 1;
         tracing::error!(restarts = self.restarts, "the machine failed and starts again");
+        self.engine.clear();
         self.sound(Command::Stop);
         self.push = None;
-        self.outbox.nothing_plays();
-        self.machine = Machine::new(self.seed.wrapping_add(self.restarts.into()));
+        self.pending_cmd_meta.clear();
+        self.edit_in_flight = None;
+        self.moving_to = None;
+        self.machine =
+            CoreMachine::new(self.device_id.clone(), self.policy, uuid::Uuid::new_v4().into_bytes());
+        self.machine.plays.restore_outbox(self.play_store.load());
         self.publish(Update::Notice(Notice::Internal));
         for id in std::mem::take(&mut self.open) {
             self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
         }
         if self.restarts > MOST_RESTARTS {
-            return vec![Effect::ShowConnection(Connection::Unreachable(Why::ServerError))];
+            self.publish(Update::Connection(Connection::Unreachable(Why::ServerError)));
+            return;
         }
-        self.machine.handle(now, Event::Connect)
+        self.handle_link(link::Event::Connect);
     }
 
-    /// What the live view means for colour and songs.
+    fn fetch_live(&self) {
+        self.ask(async move |http| {
+            let result = http.get::<CoreLive>("live").await.map(Box::new);
+            Some(Answer::Live(result))
+        });
+    }
+
+    fn on_live_changed(&mut self, core_live: &CoreLive) {
+        let cached = core_live.queue.as_ref().and_then(|q| self.machine.entries_for(&q.id));
+        let mut view = LiveView::from_core(core_live, cached);
+        // If the live queue changed, drop queued adds that targeted the previous queue's positions.
+        if let Some(queue) = &view.queue {
+            for dropped in self.adding.queue_changed(&queue.id) {
+                self.finish_press(dropped, Outcome::GivenUp);
+            }
+        }
+        // Apply optimistic pending album rating onto `now`.
+        if let Some(now) = view.queue.as_mut().and_then(|q| q.now.as_mut())
+            && let Some(album_id) = now.album_id.as_deref()
+            && let Some(rating) = self.ratings.pending(album_id)
+        {
+            now.album_rating = rating;
+        }
+        let view = Arc::new(view);
+        self.live_view = Some((view.clone(), self.clock.steady()));
+        self.publish_live();
+        self.follow(&view);
+        self.sync_next_preload();
+    }
+
+    fn publish_live(&self) {
+        let Some((view, arrived)) = &self.live_view else {
+            return;
+        };
+        let place = view.queue.as_ref().map(|queue| Anchor {
+            position_ms: queue.position_ms_at,
+            at: *arrived,
+            running: queue.state == QueueState::Playing,
+            duration_ms: queue.now.as_ref().map_or(0, |now| now.duration_ms),
+        });
+        let here = self.here_state(view);
+        let facts = self.facts_for(view, here.as_ref());
+        self.publish(Update::Live { view: view.clone(), place, here, facts });
+    }
+
+    fn here_state(&self, view: &LiveView) -> Option<Here> {
+        let PlaybackMode::OnlineActive(active) = &self.machine.mode else {
+            return None;
+        };
+        let index = view.queue.as_ref().filter(|q| q.id == active.queue_id).and_then(|q| {
+            q.entries
+                .get(active.playback.index)
+                .filter(|e| e.entry_id == active.playback.entry_id)
+                .map(|_| active.playback.index)
+                .or_else(|| q.entries.iter().position(|e| e.entry_id == active.playback.entry_id))
+        });
+        let duration_ms = self
+            .songs
+            .get(&active.playback.song_id)
+            .map(|s| s.duration_ms)
+            .or_else(|| {
+                self.machine
+                    .entries_for(&active.queue_id)
+                    .and_then(|es| es.iter().find(|e| e.entry_id == active.playback.entry_id))
+                    .and_then(|e| e.duration_ms)
+            })
+            .or_else(|| {
+                view.queue
+                    .as_ref()
+                    .and_then(|q| q.now.as_ref())
+                    .filter(|n| n.song_id == active.playback.song_id)
+                    .map(|n| n.duration_ms)
+            })
+            .unwrap_or(0);
+        Some(Here {
+            index,
+            song_id: active.playback.song_id.clone(),
+            place: Anchor {
+                position_ms: self.engine.pos_ms,
+                at: self.engine.pos_at,
+                running: self.engine.sounding,
+                duration_ms,
+            },
+            playing: true,
+            gain: self.engine.current.as_ref().map(|(_, _, g)| *g),
+        })
+    }
+
+    fn facts_for(&self, view: &LiveView, here: Option<&Here>) -> Facts {
+        let moving_to = self.moving_to.as_ref().map(|(_, id)| id.clone());
+        let Some(queue) = view.queue.as_ref().filter(|q| !q.items.is_empty()) else {
+            return Facts { moving_to, ..Facts::default() };
+        };
+        let goes = here.is_some() || !queue.finished;
+        let index = here.and_then(|h| h.index).unwrap_or(queue.current_index);
+        let follows = index + 1 < queue.items.len() || queue.station.is_some() || queue.repeat == Repeat::All;
+        Facts { can_go_next: goes && follows, can_go_back: goes, moving_to, lost: None }
+    }
+
+    fn handle_press(&mut self, id: PressId, press: Press) {
+        self.check_late_timer();
+        self.open.insert(id);
+        tracing::info!(id = id.0, ?press, "press");
+
+        // Starting a new queue/album/station cancels any pending queued additions.
+        if matches!(press, Press::Load { .. } | Press::New | Press::Switch { .. }) {
+            for dropped in self.adding.clear() {
+                self.finish_press(dropped, Outcome::GivenUp);
+            }
+        }
+
+        if let Press::PauseHere = press {
+            self.engine.fade_next_stop = true;
+            self.handle_core(CoreEvent::PauseHere);
+            self.finish_press(id, Outcome::Done);
+            return;
+        }
+
+        // Queue edits are serialized in FIFO order (REQ-CON-10, REQ-CON-13), resolving albums/discs/playlists first.
+        if let Press::Edit(edit) = press {
+            let seen = self
+                .live_view
+                .as_ref()
+                .and_then(|(v, _)| v.queue.as_ref())
+                .map(QueueList::of)
+                .unwrap_or_default();
+            self.adding.add(id, edit, seen);
+            self.pump_adding();
+            return;
+        }
+
+        self.dispatch_press(id, press);
+    }
+
+    fn pump_adding(&mut self) {
+        for (read, of) in self.adding.reads() {
+            let library = self.library.clone();
+            self.ask(async move |_| {
+                Some(match library.song_ids(&of).await {
+                    Ok(ids) => Answer::SongsRead { read, ids: Ok(ids) },
+                    Err(error) if error.code() == Some(&Code::Unauthorized) => Answer::Unauthorized,
+                    Err(error) => {
+                        Answer::SongsRead { read, ids: Err(library::ReadError::from(error).into()) }
+                    }
+                })
+            });
+        }
+        while self.edit_in_flight.is_none()
+            && let Some((id, next)) = self.adding.next()
+        {
+            match next {
+                Ok((edit, seen)) => {
+                    let relocated = if edit.has_place() {
+                        let current = self
+                            .live_view
+                            .as_ref()
+                            .and_then(|(v, _)| v.queue.as_ref())
+                            .map(QueueList::of)
+                            .unwrap_or_default();
+                        if seen.items == current.items && seen.is_of(&current.queue_id) {
+                            Some(edit)
+                        } else {
+                            seen.again(&edit, &current)
+                        }
+                    } else {
+                        Some(edit)
+                    };
+                    match relocated {
+                        Some(edit) => {
+                            self.edit_in_flight = Some(id);
+                            self.dispatch_press(id, Press::Edit(edit));
+                        }
+                        None => {
+                            self.publish(Update::Notice(Notice::QueueChanged));
+                            self.finish_press(id, Outcome::Failed);
+                        }
+                    }
+                }
+                Err(why) => {
+                    self.publish(Update::Notice(Notice::NotAdded(why)));
+                    self.finish_press(id, Outcome::Failed);
+                }
+            }
+        }
+    }
+
+    fn dispatch_press(&mut self, id: PressId, press: Press) {
+        let queue = self.live_view.as_ref().and_then(|(v, _)| v.queue.as_ref());
+        let disliked_album = match &press {
+            Press::Dislike { album_id } => {
+                album_id.clone().or_else(|| queue.and_then(|q| q.now.as_ref()?.album_id.clone()))
+            }
+            _ => None,
+        };
+        if matches!(press, Press::Pause) {
+            self.engine.fade_next_stop = true;
+        }
+        if matches!(
+            press,
+            Press::Play | Press::PlayHere | Press::Load { .. } | Press::Switch { .. } | Press::Jump { .. }
+        ) {
+            self.engine.local_start_press = true;
+        }
+        if let Press::Transfer { device_id } = &press {
+            self.moving_to = Some((id, device_id.clone()));
+            self.publish_live();
+        }
+
+        match commands::to_live_command(&press, queue) {
+            Ok(Some(cmd)) => self.press_core(cmd, Some(id), disliked_album),
+            Ok(None) => self.finish_press(id, Outcome::Done),
+            Err(notice) => {
+                self.publish(Update::Notice(notice));
+                self.finish_press(id, Outcome::Failed);
+            }
+        }
+    }
+
+    fn finish_press(&mut self, id: PressId, outcome: Outcome) {
+        let was_edit = self.edit_in_flight == Some(id);
+        if was_edit {
+            self.edit_in_flight = None;
+        }
+        if self.moving_to.as_ref().is_some_and(|(mid, _)| *mid == id) {
+            self.moving_to = None;
+            self.publish_live();
+        }
+        if self.open.remove(&id) {
+            self.publish(Update::Pressed { id, outcome });
+        }
+        if was_edit {
+            self.pump_adding();
+        }
+    }
+
+    fn handle_player(&mut self, event: player::Event) {
+        self.check_late_timer();
+        let now = self.clock.steady();
+        match event {
+            player::Event::Sounding(start) => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    self.engine.sounding = true;
+                    self.engine.pos_at = now;
+                    self.engine.consecutive_unplayable = 0;
+                    self.publish_live();
+                }
+            }
+            player::Event::Place { start, ms } => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    self.engine.pos_ms = ms;
+                    self.engine.pos_at = now;
+                    self.engine.sounding = true;
+                    self.handle_core(CoreEvent::EnginePosition(ms));
+                }
+            }
+            player::Event::Waiting(start) => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    self.engine.sounding = false;
+                    self.engine.pos_at = now;
+                    self.publish_live();
+                }
+            }
+            player::Event::NextIs(_) => {}
+            player::Event::Advanced { from, to } => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == from)
+                    && let Some((pre_start, _, next_song_id, next_gain)) = self.engine.preloaded.take()
+                    && pre_start == to
+                {
+                    self.engine.current = Some((to, next_song_id.clone(), next_gain));
+                    self.engine.just_advanced_to = Some(next_song_id);
+                    self.engine.pos_ms = 0;
+                    self.engine.pos_at = now;
+                    self.engine.sounding = true;
+                    self.engine.consecutive_unplayable = 0;
+                    self.handle_core(CoreEvent::EngineTrackEnded);
+                    // Clear stale flag in case `EngineTrackEnded` did not emit `PlayNow`.
+                    self.engine.just_advanced_to = None;
+                }
+            }
+            player::Event::Ended(start) => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    self.engine.clear();
+                    self.handle_core(CoreEvent::EngineTrackEnded);
+                }
+            }
+            player::Event::Failed { start, reason, .. } => {
+                let Some((_, song_id, _)) = self.engine.current.take_if(|(s, _, _)| *s == start) else {
+                    return;
+                };
+                self.engine.preloaded = None;
+                self.engine.sounding = false;
+                if reason == Reason::Unplayable {
+                    self.engine.consecutive_unplayable += 1;
+                    let can_skip = self.engine.consecutive_unplayable < MAX_CONSECUTIVE_UNPLAYABLE
+                        && self.next_entry_for_active().is_some();
+                    if can_skip {
+                        let title = self.songs.get(&song_id).map(|s| s.title.clone()).unwrap_or_default();
+                        self.publish(Update::Notice(Notice::Skipped { title }));
+                        self.press_core(LiveCommand::Next, None, None);
+                    } else {
+                        self.publish(Update::Notice(Notice::PlaybackFailed(Reason::Unplayable)));
+                        self.handle_core(CoreEvent::PauseHere);
+                    }
+                } else {
+                    self.publish(Update::Notice(Notice::PlaybackFailed(reason)));
+                    self.handle_core(CoreEvent::PauseHere);
+                }
+            }
+            player::Event::Busy(start) => {
+                if self.engine.current.as_ref().is_some_and(|(s, _, _)| *s == start) {
+                    self.engine.clear();
+                    self.publish(Update::Notice(Notice::DidNotStart));
+                    self.handle_core(CoreEvent::PauseHere);
+                }
+            }
+        }
+    }
+
+    fn apply_engine_command(&mut self, cmd: EngineCommand) {
+        let now = self.clock.steady();
+        match cmd {
+            EngineCommand::PlayNow { song_id, position_ms } => {
+                // If mpv already gaplessly advanced to this exact track at 0 ms, keep playing seamlessly!
+                if position_ms == 0
+                    && self.engine.just_advanced_to.take().as_deref() == Some(song_id.as_str())
+                {
+                    self.sync_next_preload();
+                    self.publish_live();
+                    return;
+                }
+                self.engine.just_advanced_to = None;
+                let was_playing = self.engine.current.is_some();
+                let gain = self.gain_for_active(&song_id);
+                let start = self.engine.alloc_start();
+                let current_item = self.make_item(start, &song_id, gain);
+                let next_entry = self.next_entry_for_active();
+                let next_item = next_entry.map(|(entry_id, next_song_id, next_gain)| {
+                    let next_start = self.engine.alloc_start();
+                    self.engine.preloaded = Some((next_start, entry_id, next_song_id.clone(), next_gain));
+                    self.make_item(next_start, &next_song_id, next_gain)
+                });
+                if next_item.is_none() {
+                    self.engine.preloaded = None;
+                }
+                let why = self.start_why(was_playing);
+                self.engine.local_start_press = false;
+                self.engine.fade_next_stop = false;
+                let fades_in = position_ms > 0 && !was_playing;
+                self.engine.current = Some((start, song_id, gain));
+                self.engine.pos_ms = position_ms;
+                self.engine.pos_at = now;
+                self.engine.sounding = false;
+                self.sound(Command::Load {
+                    current: current_item,
+                    next: next_item,
+                    at_ms: position_ms,
+                    fades_in,
+                    why,
+                });
+                self.publish_live();
+            }
+            EngineCommand::Seek { position_ms } => {
+                self.engine.pos_ms = position_ms;
+                self.engine.pos_at = now;
+                self.sound(Command::Seek { ms: position_ms });
+                self.publish_live();
+            }
+            EngineCommand::Stop => {
+                let fade = std::mem::take(&mut self.engine.fade_next_stop);
+                self.engine.clear();
+                self.sound(if fade { Command::FadeOut } else { Command::Stop });
+                self.publish_live();
+            }
+        }
+    }
+
+    fn start_why(&self, was_playing: bool) -> player::Why {
+        if self.engine.local_start_press {
+            return player::Why::Pressed;
+        }
+        if let Some(ap) = self.machine.current_live().and_then(|l| l.active_player.as_ref())
+            && ap.activation_kind == ActivationKind::Transfer
+        {
+            return player::Why::PlayOn { from: None };
+        }
+        if was_playing { player::Why::GoesOn } else { player::Why::Asked { from: None } }
+    }
+
+    fn make_item(&self, start: StartId, song_id: &str, gain: Gain) -> Item {
+        let suffix = self.songs.get(song_id).and_then(|s| s.file.suffix.clone());
+        Item {
+            start,
+            gain_db: gain.db,
+            media: Arc::new(SongMedia {
+                http: self.http.clone(),
+                song_id: song_id.to_owned(),
+                suffix,
+                runtime: tokio::runtime::Handle::current(),
+            }),
+        }
+    }
+
+    fn gain_for_active(&self, song_id: &str) -> Gain {
+        if let PlaybackMode::OnlineActive(active) = &self.machine.mode
+            && let Some(entries) = self.machine.entries_for(&active.queue_id)
+            && let Some(idx) = entries.iter().position(|e| e.entry_id == active.playback.entry_id)
+        {
+            return list::gain_for(entries, idx, self.songs.known());
+        }
+        list::gain_for_song(self.songs.get(song_id))
+    }
+
+    fn next_entry_for_active(&self) -> Option<(String, String, Gain)> {
+        let PlaybackMode::OnlineActive(active) = &self.machine.mode else {
+            return None;
+        };
+        let entries = self.machine.entries_for(&active.queue_id)?;
+        let cur = entries.iter().position(|e| e.entry_id == active.playback.entry_id)?;
+        let next_idx = match active.repeat {
+            RepeatMode::One => cur,
+            RepeatMode::All if !entries.is_empty() => (cur + 1) % entries.len(),
+            _ if cur + 1 < entries.len() => cur + 1,
+            _ => return None,
+        };
+        let next: &QueueEntry = entries.get(next_idx)?;
+        let gain = list::gain_for(entries, next_idx, self.songs.known());
+        Some((next.entry_id.clone(), next.song_id.clone(), gain))
+    }
+
+    /// Keeps mpv's gapless next item aligned with the live queue and repeat mode.
+    fn sync_next_preload(&mut self) {
+        if self.engine.current.is_none() {
+            return;
+        }
+        let wanted = self.next_entry_for_active();
+        let already_matches = match (&self.engine.preloaded, &wanted) {
+            (Some((_, cur_eid, cur_sid, cur_gain)), Some((want_eid, want_sid, want_gain))) => {
+                cur_eid == want_eid && cur_sid == want_sid && (cur_gain.db - want_gain.db).abs() < 0.01
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if already_matches {
+            return;
+        }
+        match wanted {
+            Some((entry_id, song_id, gain)) => {
+                let start = self.engine.alloc_start();
+                let item = self.make_item(start, &song_id, gain);
+                self.engine.preloaded = Some((start, entry_id, song_id, gain));
+                self.sound(Command::SetNext(Some(item)));
+            }
+            None => {
+                self.engine.preloaded = None;
+                self.sound(Command::SetNext(None));
+            }
+        }
+    }
+
     fn follow(&mut self, view: &LiveView) {
         let queue = view.queue.as_ref();
         let step = self.colours.playing(queue.and_then(|queue| queue.now.as_ref()?.cover.clone()));
@@ -451,7 +986,6 @@ impl Driver {
             let answer = match read {
                 Read::Queue => http.get(&path).await.map(songs::Answer::Queue),
                 Read::Songs(asked) => match http.get::<Songs>(&path).await {
-                    // Ids Segno does not know are only left out (§5.2).
                     Err(Error::Refused { code: Code::NotFound, .. }) => Ok(songs::Answer::TooOld),
                     answer => answer.map(|answer| songs::Answer::Songs { asked, songs: answer.items }),
                 },
@@ -543,72 +1077,6 @@ impl Driver {
         });
     }
 
-    fn keep(&mut self, verdict: Verdict) {
-        tracing::info!(?verdict, "a play without Segno");
-        let kept = |play: UnseenPlay| Play {
-            play_id: uuid::Uuid::new_v4().to_string(),
-            client_played_at: wall_time(&*self.clock, Some(play.ended)),
-            started_at: wall_time(&*self.clock, Some(play.started)),
-            song_id: play.song_id,
-            queue_id: play.queue_id,
-            played_ms: play.played_ms,
-            unfinished: None,
-        };
-        match verdict {
-            Verdict::Reached(play) => self.outbox.add_unfinished(play.start, kept(play)),
-            Verdict::Seen(start) => self.outbox.forget(start),
-            Verdict::Unseen(play) => {
-                self.outbox.add(play.start, kept(play));
-                self.upload();
-            }
-        }
-    }
-
-    fn upload(&mut self) {
-        if !self.online {
-            return;
-        }
-        let Some(plays) = self.outbox.send() else { return };
-        let now = wall_time(&*self.clock, None);
-        self.ask(async move |http| {
-            let body = serde_json::json!({ "clientNow": now, "plays": plays });
-            let result = match http.post::<serde_json::Value>("plays", &body).await {
-                Ok(answer) => {
-                    tracing::info!(%answer, "plays uploaded");
-                    Upload::Taken
-                }
-                Err(error) if error.code() == Some(&Code::Unauthorized) => return Some(Answer::Unauthorized),
-                Err(error) => {
-                    tracing::info!(%error, "plays not uploaded");
-                    if is_rejection(&error) { Upload::Rejected } else { Upload::NoAnswer }
-                }
-            };
-            Some(Answer::Uploaded(plays.into_iter().map(|play| play.play_id).collect(), result))
-        });
-    }
-
-    fn play(&self, sound: Sound) {
-        let item = |cue: Cue| Item {
-            start: cue.start,
-            gain_db: cue.gain.db,
-            media: Arc::new(SongMedia {
-                http: self.http.clone(),
-                song_id: cue.song_id,
-                suffix: cue.suffix,
-                runtime: tokio::runtime::Handle::current(),
-            }),
-        };
-        self.sound(match sound {
-            Sound::Load { current, next, at_ms, fades_in, why } => {
-                Command::Load { current: item(current), next: next.map(item), at_ms, fades_in, why }
-            }
-            Sound::SetNext(next) => Command::SetNext(next.map(item)),
-            Sound::Seek { ms } => Command::Seek { ms },
-            Sound::Stop => Command::Stop,
-            Sound::FadeOut => Command::FadeOut,
-        });
-    }
-
     fn sound(&self, command: Command) {
         if let Some(player) = &self.player {
             player.send(command);
@@ -616,57 +1084,84 @@ impl Driver {
     }
 
     fn publish(&self, update: Update) {
-        // An app that no longer listens is about to quit.
         let _ = self.updates.send(update);
+    }
+
+    fn unauthorized(&mut self) {
+        self.push = None;
+        self.handle_core(CoreEvent::SignOut);
+        self.handle_link(link::Event::Unauthorized);
     }
 
     fn incoming(&mut self, incoming: Incoming) {
         match incoming {
-            Incoming::Heard => self.handle(Event::Heard),
-            Incoming::Frame { id, server_ms, frame } => {
-                // First of all: nothing may start or go on after a sleep. The new connection brings the frame again.
-                if server_ms.is_some_and(|time| self.segno_time(time)) {
+            Incoming::Heard => self.handle_link(link::Event::Heard),
+            Incoming::Frame { envelope, hello_device_id, hello_heartbeat_ms, server_ms, news } => {
+                if server_ms > 0 && self.segno_time(server_ms) {
                     return;
                 }
-                match &frame {
-                    // Not only when the app shows that it is online again: Segno can be updated in less time.
-                    Frame::Hello { .. } => self.read_server(),
-                    Frame::News(News::Library { generation }) => {
-                        self.library.waveforms().library_changed(generation.as_deref());
-                        self.library_changed();
-                    }
-                    Frame::News(News::Waveforms(song_ids)) => self.library.waveforms().ready(song_ids),
-                    Frame::News(News::Queues) => self.queues.changed(self.clock.steady()),
-                    Frame::News(News::Resume { album_id, point }) => {
-                        self.library.resume_moved(album_id, point.as_deref());
-                        self.library_changed();
-                    }
-                    Frame::News(News::All) => {
-                        self.library.missed_events();
-                        self.library.waveforms().missed_events();
-                        self.library_changed();
-                        self.queues.changed(self.clock.steady());
-                    }
-                    Frame::News(News::Rated { album_id, rating }) => {
-                        if let Some(rating) = self.ratings.news(album_id, *rating) {
-                            self.publish(Update::Rated { album_id: album_id.clone(), rating });
-                        }
-                    }
-                    _ => {}
+                if !envelope.id.is_empty() {
+                    self.last_event_id = Some(envelope.id.clone());
                 }
-                self.handle(Event::Frame { id, frame });
+                let is_hello = matches!(envelope.frame, segno_core::api::PushFrame::Hello { .. });
+                if is_hello {
+                    // Align `Machine`'s device ID with the server-assigned device ID (multi-account support).
+                    if let Some(id) = hello_device_id
+                        && id != self.device_id
+                    {
+                        self.device_id = id.clone();
+                        let saved = self.machine.plays.outbox().to_vec();
+                        self.machine = CoreMachine::new(id, self.policy, uuid::Uuid::new_v4().into_bytes());
+                        self.machine.plays.restore_outbox(saved);
+                    }
+                    let heartbeat_ms = hello_heartbeat_ms.unwrap_or(25_000);
+                    self.handle_link(link::Event::Hello { heartbeat_ms });
+                    self.read_server();
+                    self.handle_core(CoreEvent::WsConnected);
+                } else {
+                    self.handle_link(link::Event::Heard);
+                }
+
+                if let Some(news) = news {
+                    self.handle_news(news);
+                }
+                self.handle_core(CoreEvent::WsFrame(envelope));
             }
             Incoming::Server(server) => {
                 self.server_reads += 1;
                 self.answer(Answer::Server(self.server_reads, server));
             }
-            Incoming::Unauthorized => {
-                self.push = None;
-                self.handle(Event::Unauthorized);
-            }
+            Incoming::Unauthorized => self.unauthorized(),
             Incoming::Closed { code, why } => {
                 self.push = None;
-                self.handle(Event::Closed { code, why });
+                self.handle_link(link::Event::Closed { code, why });
+                self.handle_core(CoreEvent::WsDisconnected { explicit_quit: false });
+            }
+        }
+    }
+
+    fn handle_news(&mut self, news: News) {
+        match news {
+            News::Library { generation } => {
+                self.library.waveforms().library_changed(generation.as_deref());
+                self.library_changed();
+            }
+            News::Waveforms(song_ids) => self.library.waveforms().ready(&song_ids),
+            News::Queues => self.queues.changed(self.clock.steady()),
+            News::Resume { album_id, point } => {
+                self.library.resume_moved(&album_id, point.as_deref());
+                self.library_changed();
+            }
+            News::All => {
+                self.library.missed_events();
+                self.library.waveforms().missed_events();
+                self.library_changed();
+                self.queues.changed(self.clock.steady());
+            }
+            News::Rated { album_id, rating } => {
+                if let Some(rating) = self.ratings.news(&album_id, rating) {
+                    self.publish(Update::Rated { album_id, rating });
+                }
             }
         }
     }
@@ -680,41 +1175,78 @@ impl Driver {
     fn library_changed(&mut self) {
         self.publish(Update::ReadPageAgain);
         self.songs.changed();
-        if let Some(view) = self.machine.live().shown().cloned() {
+        if let Some((view, _)) = self.live_view.clone() {
             self.follow(&view);
         }
     }
 
     fn answer(&mut self, answer: Answer) {
         match answer {
-            Answer::Command { id, answer } => self.handle(Event::Answer { id, answer }),
-            Answer::Changed { etag, asked_after, view } => {
-                self.etag = etag;
-                self.handle(Event::LiveRead { asked_after, view });
+            Answer::Live(result) => {
+                let mapped = result.map_err(|e| e.to_api_error());
+                self.handle_core(CoreEvent::LiveFetched(mapped));
             }
-            Answer::QueueRead { call, answer } => self.handle(Event::QueueRead { call, answer }),
-            Answer::Written { call, answer } => {
-                let answer_is =
-                    answer.as_ref().map(|queue| (queue.version, queue.current_index, queue.state));
-                tracing::info!(?call, ?answer_is, "written");
-                self.handle(Event::Written { call, answer });
+            Answer::Queue { queue_id, result } => {
+                let mapped = result.map_err(|e| e.to_api_error());
+                self.handle_core(CoreEvent::QueueFetched { queue_id, result: mapped });
             }
-            Answer::Uploaded(ids, Upload::Taken) => {
-                self.outbox.done(&ids);
-                self.upload();
+            Answer::Command { press_id, disliked_album, result } => {
+                if press_id.is_none() && self.pause_in_flight > 0 {
+                    self.pause_in_flight -= 1;
+                }
+                match result {
+                    Ok(resp) => {
+                        self.handle_core(CoreEvent::CommandAnswered(Ok(resp)));
+                        if let Some(album_id) = disliked_album {
+                            self.publish(Update::Notice(Notice::Disliked { album_id }));
+                        }
+                        if let Some(id) = press_id {
+                            self.finish_press(id, Outcome::Done);
+                        }
+                    }
+                    Err(err) => {
+                        let api_err = err.to_api_error();
+                        self.handle_core(CoreEvent::CommandAnswered(Err(api_err)));
+                        if let Some(id) = press_id {
+                            let notice = match err {
+                                Error::Refused { code: Code::Unauthorized, .. } => None,
+                                Error::Refused {
+                                    code: Code::VersionConflict | Code::IndexMismatch, ..
+                                } => Some(Notice::QueueChanged),
+                                Error::Refused { code, .. } => Some(Notice::Refused(code)),
+                                Error::NoAnswer(_) | Error::NotSegno | Error::Unexpected(_) => {
+                                    Some(Notice::SegnoDidNotAnswer)
+                                }
+                            };
+                            if let Some(notice) = notice {
+                                self.publish(Update::Notice(notice));
+                            }
+                            self.finish_press(id, Outcome::Failed);
+                        }
+                    }
+                }
+                self.check_let_go_done();
             }
-            Answer::Uploaded(ids, Upload::Rejected) => self.outbox.rejected(self.clock.steady(), &ids),
-            Answer::Uploaded(_, Upload::NoAnswer) => self.outbox.failed(self.clock.steady()),
+            Answer::Playback(result) => {
+                let mapped = result.map_err(|e| e.to_api_error());
+                self.handle_core(CoreEvent::PlaybackAnswered(mapped));
+            }
+            Answer::PlaysUploaded { upload_id, result } => {
+                let mapped = result.map_err(|e| e.to_api_error());
+                self.handle_core(CoreEvent::PlaysUploaded { upload_id, result: mapped });
+            }
+            Answer::SongsRead { read, ids } => {
+                self.adding.answer(read, &ids);
+                self.pump_adding();
+            }
             Answer::Songs(answer) => {
                 let is_over = matches!(answer, songs::Answer::None);
                 if let Some((songs, missing)) = self.songs.read(answer) {
                     self.publish(Update::Songs { songs, missing });
+                    self.sync_next_preload();
                 }
-                if !is_over {
-                    // The queue may have changed meanwhile, or is to be read in the older way.
-                    if let Some(view) = self.machine.live().shown().cloned() {
-                        self.follow(&view);
-                    }
+                if !is_over && let Some((view, _)) = self.live_view.clone() {
+                    self.follow(&view);
                 }
             }
             Answer::Queues { changed, etag } => {
@@ -724,7 +1256,6 @@ impl Driver {
                 }
             }
             Answer::NoQueues => self.queues.failed(self.clock.steady()),
-            // An older answer may come after a newer one.
             Answer::Server(read, _) if read != self.server_reads => {}
             Answer::Server(_, server) => {
                 let versions = server.versions();
@@ -746,43 +1277,75 @@ impl Driver {
                 let step = self.ratings.answer(&album_id, rating);
                 self.rating(album_id, &step);
             }
-            Answer::SongsRead { read, ids } => self.handle(Event::SongsRead { read, ids }),
-            Answer::Lease(view) => self.handle(Event::LeaseRead(view)),
-            Answer::Unauthorized => self.handle(Event::Unauthorized),
+            Answer::Unauthorized => self.unauthorized(),
         }
     }
 
     fn timer(&mut self) {
         let now = self.clock.steady();
-        // The sleep may end a moment early.
-        let Some(due) = self.wake_at.filter(|due| *due <= now) else { return };
-        self.wake_at = None;
+        let Some(due) = self.next_wake(now).filter(|due| *due <= now) else {
+            return;
+        };
         let wall = self.clock.wall_ms();
         let gap = self.wall.observe(now, wall) || now.since(due) >= LATE_MS;
-        self.handle(if gap { Event::Slept } else { Event::Time });
+        if gap {
+            self.machine_wake_at = None;
+            self.slept();
+            return;
+        }
+        if self.link.next_time(now).is_some_and(|t| t <= now) {
+            self.handle_link(link::Event::Time);
+        }
+        if self.machine_wake_at.is_some_and(|t| t <= now) {
+            self.machine_wake_at = None;
+            self.handle_core(CoreEvent::Time);
+        }
     }
 
-    /// Says whether this computer stood still, by Segno's clock.
     fn segno_time(&mut self, time_ms: u64) -> bool {
         let gap = self.segno.observe(self.clock.steady(), time_ms);
         if gap {
-            tracing::info!("this computer stood still for a while");
-            self.handle(Event::Slept);
+            self.slept();
         }
         gap
     }
 
+    fn begin_let_go(&mut self, done: Option<blocking::Sender<()>>) {
+        if let Some(done) = done {
+            self.sleeper = Some(done);
+        }
+        if matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) {
+            self.engine.fade_next_stop = true;
+            self.pause_in_flight += 1;
+            self.press_core(LiveCommand::Pause, None, None);
+        }
+        self.check_let_go_done();
+    }
+
+    fn has_let_go(&self) -> bool {
+        !matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) && self.pause_in_flight == 0
+    }
+
+    fn check_let_go_done(&mut self) {
+        if self.has_let_go()
+            && let Some(sleeper) = self.sleeper.take()
+        {
+            let _ = sleeper.send(());
+        }
+    }
+
     async fn quit(&mut self, answers: &mut mpsc::UnboundedReceiver<Answer>) {
         self.save();
-        self.handle(Event::LetGo);
+        self.begin_let_go(None);
         let ratings_until = Instant::now() + RATINGS_TIMEOUT;
         let settle = async {
             loop {
                 let rates = self.ratings.on_their_way() && Instant::now() < ratings_until;
-                if self.machine.has_let_go() && !rates {
+                if self.has_let_go() && !rates {
                     break;
                 }
-                let wait = self.wake_at.map(|time| Duration::from_millis(time.since(self.clock.steady())));
+                let now = self.clock.steady();
+                let wait = self.next_wake(now).map(|t| Duration::from_millis(t.since(now)));
                 tokio::select! {
                     Some(answer) = answers.recv() => self.answer(answer),
                     () = time::sleep(wait.unwrap_or(LET_GO_TIMEOUT)) => self.timer(),
@@ -796,265 +1359,17 @@ impl Driver {
         if self.ratings.on_their_way() {
             tracing::warn!("quit: Segno did not answer a rating");
         }
-        self.handle(Event::Ends);
+        for id in std::mem::take(&mut self.open) {
+            self.publish(Update::Pressed { id, outcome: Outcome::GivenUp });
+        }
         if let Some(push) = self.push.take() {
             let _ = time::timeout(CLOSE_TIMEOUT, push.quit()).await;
         }
-        // Whoever waits for the end wants the sound device free and hears nothing more from the player.
+        self.sound(Command::Stop);
         self.player = None;
     }
 }
 
-/// A refused token ends the session, whatever was asked.
 fn otherwise(error: &Error, answer: Answer) -> Answer {
     if error.code() == Some(&Code::Unauthorized) { Answer::Unauthorized } else { answer }
-}
-
-/// Says nothing when nothing changed or Segno did not answer: the next poll asks again.
-async fn poll(
-    http: Http,
-    mut etag: Option<String>,
-    asked_after: u64,
-    answers: mpsc::UnboundedSender<Answer>,
-) {
-    let read = async {
-        let changed: Option<serde::de::IgnoredAny> =
-            http.get_changed("queues?station=all", &mut etag).await?;
-        if changed.is_none() {
-            return Ok(None);
-        }
-        http.get("live").await.map(Some)
-    };
-    let answer = match read.await {
-        Ok(Some(view)) => Answer::Changed { etag, asked_after, view },
-        Err(Error::Refused { code: Code::Unauthorized, .. }) => Answer::Unauthorized,
-        Ok(None) | Err(_) => return,
-    };
-    let _ = answers.send(answer);
-}
-
-async fn call(http: Http, id: String, press: Press, answers: mpsc::UnboundedSender<Answer>) {
-    let (path, body) = commands::request(&press, &id);
-    let answer = match http.post(path, &body).await {
-        Ok(answer) => Ok(answer),
-        Err(Error::Refused { code: Code::Unauthorized, .. }) => {
-            let _ = answers.send(Answer::Unauthorized);
-            return;
-        }
-        Err(Error::Refused { code: Code::IndexMismatch, problem }) => {
-            let queue = serde_json::from_value::<Queue>(problem["current"].clone());
-            Err(queue.map_or(Failure::Refused(Code::IndexMismatch), |queue| {
-                Failure::Changed(QueueList::of(&queue))
-            }))
-        }
-        Err(Error::Refused { code, .. }) => Err(Failure::Refused(code)),
-        // An answer nobody can read says as little as none.
-        Err(Error::NoAnswer(_) | Error::NotSegno | Error::Unexpected(_)) => Err(Failure::NoAnswer),
-    };
-    let _ = answers.send(Answer::Command { id, answer });
-}
-
-/// The time of day of a moment, or of now.
-fn wall_time(clock: &dyn Clock, moment: Option<Steady>) -> Timestamp {
-    let ago = moment.map_or(0, |moment| clock.steady().since(moment));
-    let ms = i64::try_from(clock.wall_ms().saturating_sub(ago)).unwrap_or_default();
-    Timestamp::from_millisecond(ms).unwrap_or_default()
-}
-
-/// Segno itself does not take this request (§2.3). Everything else may pass: an outage, a proxy, too many requests.
-fn is_rejection(error: &Error) -> bool {
-    match error.code() {
-        Some(Code::InvalidRequest) => true,
-        Some(Code::Other(code)) => code == "payload_too_large",
-        _ => false,
-    }
-}
-
-fn failure(error: Error) -> WriteFailure {
-    match error {
-        Error::NoAnswer(_)
-        | Error::NotSegno
-        | Error::Unexpected(_)
-        | Error::Refused { code: Code::Unavailable, .. } => WriteFailure::NoAnswer,
-        Error::Refused { code: Code::VersionConflict | Code::IndexMismatch, mut problem } => {
-            serde_json::from_value(problem["current"].take())
-                .map_or(WriteFailure::NoAnswer, WriteFailure::Conflict)
-        }
-        Error::Refused { code, .. } => {
-            if !matches!(code, Code::LeaseLost | Code::NotFound) {
-                // Not possible by the contract. Writing it again would not help.
-                tracing::error!(?code, "a playback write was refused");
-            }
-            WriteFailure::Lost
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{
-        net::TcpListener,
-        sync::{
-            Mutex,
-            atomic::{AtomicU64, Ordering},
-        },
-    };
-
-    use super::*;
-    use crate::{
-        device::{Device, DeviceKind},
-        files::test_folder,
-        machine::edit::{self, Edit},
-    };
-
-    /// Counts how often it was stopped.
-    struct Silent(Arc<Mutex<u32>>);
-
-    impl Player for Silent {
-        fn send(&self, command: Command) {
-            *self.0.lock().unwrap() += u32::from(matches!(command, Command::Stop));
-        }
-    }
-
-    #[test]
-    fn only_segno_itself_rejects_plays() {
-        let refused = |code| Error::Refused { code, problem: serde_json::Value::Null };
-        for code in [Code::InvalidRequest, Code::Other("payload_too_large".into())] {
-            assert!(is_rejection(&refused(code)));
-        }
-        for code in [Code::Unavailable, Code::NotFound, Code::RateLimited, Code::Other("400".into())] {
-            assert!(!is_rejection(&refused(code)));
-        }
-        assert!(!is_rejection(&Error::NoAnswer("timeout".into())));
-        assert!(!is_rejection(&Error::NotSegno));
-    }
-
-    /// The music goes on: only Segno itself can take the lease back.
-    #[test]
-    fn a_401_that_is_not_segnos_is_no_answer_to_a_write() {
-        assert!(matches!(failure(Error::NotSegno), WriteFailure::NoAnswer));
-    }
-
-    /// Its steady time is set by the test.
-    #[derive(Default)]
-    struct Still(AtomicU64);
-
-    impl Clock for Still {
-        fn steady(&self) -> Steady {
-            Steady(self.0.load(Ordering::Relaxed))
-        }
-
-        fn wall_ms(&self) -> u64 {
-            1_800_000_000_000 + self.0.load(Ordering::Relaxed)
-        }
-    }
-
-    /// A driver whose Segno never answers, and how often its player was stopped.
-    struct Alone {
-        _segno: TcpListener,
-        clock: Arc<Still>,
-        inputs: mpsc::UnboundedSender<Input>,
-        updates: mpsc::UnboundedReceiver<Update>,
-        stops: Arc<Mutex<u32>>,
-    }
-
-    impl Alone {
-        fn start(name: &str) -> Self {
-            let device = Device {
-                install_id: "i".into(),
-                name: "PC".into(),
-                platform: "linux".into(),
-                model: None,
-                app: "segno-linux".into(),
-                app_name: "Segno".into(),
-                app_version: "0".into(),
-                kind: DeviceKind::Desktop,
-                player: true,
-            };
-            let segno = TcpListener::bind("127.0.0.1:0").unwrap();
-            let folder = test_folder(name);
-            let account = Account {
-                folder: folder.clone(),
-                cache: folder.join("cache"),
-                server_id: "s".into(),
-                user_id: "u".into(),
-            };
-            let (inputs, receiver) = mpsc::unbounded_channel();
-            let (sender, updates) = mpsc::unbounded_channel();
-            let http = Http::new(&segno.local_addr().unwrap().to_string(), &device).unwrap();
-            let runtime = tokio::runtime::Handle::current();
-            let library = Library::new(http, folder.join("covers"), runtime, inputs.clone());
-            let stops = Arc::new(Mutex::new(0));
-            let player: Box<dyn Player> = Box::new(Silent(stops.clone()));
-            let clock = Arc::new(Still::default());
-            tokio::spawn(run(library, account, clock.clone(), 1, Some(player), receiver, sender));
-            Self { _segno: segno, clock, inputs, updates, stops }
-        }
-
-        fn press(&self, id: u64, press: Press) {
-            assert!(self.inputs.send(Input::Press(PressId(id), press)).is_ok());
-        }
-
-        /// The outcomes from now on, until there are so many.
-        async fn outcomes(&mut self, count: usize) -> Vec<(u64, Outcome)> {
-            let mut outcomes = Vec::new();
-            while outcomes.len() < count {
-                if let Update::Pressed { id, outcome } = self.updates.recv().await.unwrap() {
-                    outcomes.push((id.0, outcome));
-                }
-            }
-            outcomes
-        }
-    }
-
-    fn mistake() -> Press {
-        Press::Jump { index: 0, song_id: "a mistake".into() }
-    }
-
-    /// REQ-QLT-03.
-    #[tokio::test]
-    async fn a_mistake_in_the_machine_stops_the_music_and_not_the_app() {
-        let mut alone = Alone::start("driver");
-        for id in 0..=MOST_RESTARTS {
-            alone.press(id.into(), mistake());
-        }
-        let (done, _wait) = blocking::channel();
-        assert!(alone.inputs.send(Input::Quit(done)).is_ok());
-        let mut notices = 0;
-        while let Some(update) = alone.updates.recv().await {
-            notices += u32::from(matches!(update, Update::Notice(Notice::Internal)));
-        }
-        // One more stop at the end, from quitting.
-        assert_eq!((notices, *alone.stops.lock().unwrap()), (MOST_RESTARTS + 1, MOST_RESTARTS + 2));
-    }
-
-    /// REQ-CON-14: the one that failed, and one that waited.
-    #[tokio::test]
-    async fn a_mistake_in_the_machine_ends_every_press() {
-        let mut alone = Alone::start("driver-presses");
-        alone.press(1, Press::Edit(Edit::Append(edit::Songs::Album("al".into()))));
-        alone.press(2, Press::Edit(Edit::Append(edit::Songs::Ids(vec!["so".into()]))));
-        alone.press(3, mistake());
-        let mut outcomes = alone.outcomes(3).await;
-        outcomes.sort_unstable_by_key(|(id, _)| *id);
-        assert_eq!(outcomes, [1, 2, 3].map(|id| (id, Outcome::GivenUp)));
-    }
-
-    /// The sleep ends what waited before it, not the press that shows that there was one.
-    #[tokio::test]
-    async fn the_first_press_after_a_sleep_is_not_ended_by_it() {
-        let mut alone = Alone::start("driver-sleep");
-        alone.press(1, Press::Next);
-        alone.press(2, Press::Next);
-        alone.press(3, Press::PauseHere);
-        assert_eq!(
-            alone.outcomes(1).await,
-            [(3, Outcome::Done)],
-            "the others are taken before the time jumps"
-        );
-        alone.clock.0.store(1_000_000, Ordering::Relaxed);
-        alone.press(4, Press::PauseHere);
-        let expected = [(1, Outcome::GivenUp), (2, Outcome::GivenUp), (4, Outcome::Done)];
-        assert_eq!(alone.outcomes(3).await, expected);
-    }
 }

@@ -298,7 +298,7 @@ impl State {
         if self.imp().here.borrow().is_some() {
             return Some(self.own_device().to_owned());
         }
-        self.view().queue.as_ref().and_then(|queue| Some(queue.lease.as_ref()?.device_id.clone()))
+        self.view().holder_id().map(str::to_owned)
     }
 
     /// What is said about the song, album, artist or playlist that is the current one.

@@ -72,7 +72,7 @@ impl Place {
 
     /// The same gap in a list that changed: between both neighbours, else at the one that is still there. Of several, the
     /// nearest. The end stays the end.
-    fn find(&self, items: &[String]) -> Option<Self> {
+    pub(crate) fn find(&self, items: &[String]) -> Option<Self> {
         if self.after.is_none() {
             return Some(Self::new(items, items.len()));
         }

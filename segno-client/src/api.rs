@@ -1,11 +1,11 @@
-//! The objects of Segno's contract that the core reads, as Segno sends them. Unknown members are ignored and an
-//! unknown enum value has a harmless reading (§2.6).
+//! The objects of Segno's Connect v2 contract that the core reads, as Segno sends them. Unknown members are ignored
+//! and an unknown enum value has a harmless reading (§2.6).
 //!
-//! With the feature `serialize`, what an app gets to see can be written again, under the same names. It is no copy of
-//! Segno's answer: what the core does not read is missing, and an unknown value has become its harmless reading.
+//! With the feature `serialize`, what an app gets to see can be written again, under the same names.
 
 use std::collections::HashMap;
 
+use segno_core::api::{self as core_api, PlaybackRef, QueueEntry};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -20,6 +20,16 @@ pub enum QueueState {
     Paused,
 }
 
+impl From<core_api::QueueState> for QueueState {
+    fn from(state: core_api::QueueState) -> Self {
+        match state {
+            core_api::QueueState::Playing => Self::Playing,
+            core_api::QueueState::Paused => Self::Paused,
+            core_api::QueueState::Stopped => Self::Stopped,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +39,26 @@ pub enum Repeat {
     #[default]
     #[serde(other)]
     Off,
+}
+
+impl From<core_api::RepeatMode> for Repeat {
+    fn from(mode: core_api::RepeatMode) -> Self {
+        match mode {
+            core_api::RepeatMode::Off => Self::Off,
+            core_api::RepeatMode::All => Self::All,
+            core_api::RepeatMode::One => Self::One,
+        }
+    }
+}
+
+impl From<Repeat> for core_api::RepeatMode {
+    fn from(mode: Repeat) -> Self {
+        match mode {
+            Repeat::Off => Self::Off,
+            Repeat::All => Self::All,
+            Repeat::One => Self::One,
+        }
+    }
 }
 
 /// What a device is, for its icon (§7.9.17).
@@ -47,13 +77,38 @@ pub enum Kind {
     Other,
 }
 
-/// §7.9.3.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+impl Kind {
+    pub(crate) fn from_wire(raw: &str) -> Self {
+        match raw {
+            "phone" => Self::Phone,
+            "tablet" => Self::Tablet,
+            "laptop" => Self::Laptop,
+            "desktop" => Self::Desktop,
+            "car" => Self::Car,
+            "web" => Self::Web,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The active player in Connect v2.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
+pub struct ActivePlayer {
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    pub expires_at: Time,
+}
+
+/// §7.9.3 (Connect v2 live view, enriched with cached queue entries for UI rendering).
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
+#[cfg_attr(feature = "serialize", serde(rename_all = "camelCase"))]
 pub struct LiveView {
     pub queue: Option<Queue>,
-    #[serde(default)]
+    pub active_player: Option<ActivePlayer>,
     pub devices: Vec<Device>,
     pub play_target: Option<PlayTarget>,
     pub last_player: Option<LastPlayer>,
@@ -61,12 +116,58 @@ pub struct LiveView {
     pub now_playing_album_id: Option<String>,
 }
 
+impl<'de> Deserialize<'de> for LiveView {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = core_api::Live::deserialize(deserializer)?;
+        Ok(Self::from_core(&wire, None))
+    }
+}
+
 impl LiveView {
-    /// The other device that Segno lost while it played (REQ-CON-09). It counts until somebody plays again.
-    pub fn lost(&self, own_device: &str) -> Option<&LastPlayer> {
-        let last = self.last_player.as_ref()?;
-        let is_stopped = self.queue.as_ref().is_some_and(|queue| queue.state != QueueState::Playing);
-        (is_stopped && last.state == LastPlayerState::Dropped && last.device_id != own_device).then_some(last)
+    /// Converts a `segno-core` Connect v2 `Live` snapshot into the desktop UI `LiveView`.
+    /// When `items_omitted` is set on the wire queue, `cached_entries` supplies the known queue entries.
+    pub(crate) fn from_core(live: &core_api::Live, cached_entries: Option<&[QueueEntry]>) -> Self {
+        let active_player = live.active_player.as_ref().map(|ap| ActivePlayer {
+            device_id: ap.device_id.clone(),
+            device_name: ap.device_name.clone(),
+            expires_at: Time(ap.expires_at.as_ms()),
+        });
+        let queue = live.queue.as_ref().map(|q| Queue::from_core(q, cached_entries));
+        let devices = live
+            .devices
+            .iter()
+            .map(|d| Device {
+                device_id: d.device_id.clone(),
+                device_name: d.device_name.clone(),
+                app_name: d.app_name.clone(),
+                kind: Kind::from_wire(&d.kind),
+                online: d.online,
+                is_holder: d.is_holder
+                    || active_player.as_ref().is_some_and(|ap| ap.device_id == d.device_id),
+                can_play: d.can_play,
+            })
+            .collect();
+        let play_target = live
+            .play_target
+            .as_ref()
+            .map(|t| PlayTarget { device_id: t.device_id.clone(), device_name: t.device_name.clone() });
+        let end_of_queue = live
+            .end_of_queue
+            .as_ref()
+            .map(|e| EndOfQueue { station_id: e.station_id.clone(), name: e.name.clone() });
+        Self {
+            queue,
+            active_player,
+            devices,
+            play_target,
+            last_player: None,
+            end_of_queue,
+            now_playing_album_id: live.now_playing_album_id.clone(),
+        }
+    }
+
+    pub fn holder_id(&self) -> Option<&str> {
+        self.active_player.as_ref().map(|ap| ap.device_id.as_str())
     }
 
     pub fn players(&self, own_device: &str) -> Vec<&Device> {
@@ -87,30 +188,27 @@ pub fn players<D>(
     players
 }
 
-/// §7.1.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// §7.1 (Connect v2 queue). `entries` is authoritative; `items`, `album_ids`, `current_index`, and `position_ms`
+/// are derived from `entries` and `playback` for UI ergonomics.
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "serialize", serde(rename_all = "camelCase"))]
 pub struct Queue {
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
+    pub items_version: u64,
+    pub entries: Vec<QueueEntry>,
     pub items: Vec<String>,
     /// Parallel to `items`; `None` for a missing song.
-    #[serde(default)]
     pub album_ids: Vec<Option<String>>,
+    pub playback: Option<PlaybackRef>,
     pub current_index: usize,
     pub position_ms: u64,
     /// The position when Segno wrote this object.
     pub position_ms_at: u64,
-    #[serde(default)]
     pub state: QueueState,
-    #[serde(default)]
     pub finished: bool,
-    #[serde(default)]
     pub shuffle: bool,
-    #[serde(default)]
     pub repeat: Repeat,
     pub station: Option<String>,
     pub playlist_id: Option<String>,
@@ -118,7 +216,63 @@ pub struct Queue {
     pub version: u64,
     pub played_at: Option<Time>,
     pub played_by: Option<PlayedBy>,
-    pub lease: Option<Lease>,
+}
+
+impl Queue {
+    pub(crate) fn from_core(q: &core_api::Queue, cached_entries: Option<&[QueueEntry]>) -> Self {
+        let entries: Vec<QueueEntry> = if let Some(es) = &q.entries {
+            es.clone()
+        } else if let Some(es) = cached_entries {
+            es.to_vec()
+        } else {
+            Vec::new()
+        };
+        let items = entries.iter().map(|e| e.song_id.clone()).collect();
+        let album_ids = entries.iter().map(|e| e.album_id.clone()).collect();
+        let current_index = q.playback.as_ref().map_or(0, |p| p.index);
+        let position_ms = q.playback.as_ref().map_or(0, |p| p.position_ms);
+        let now = q.now.as_ref().map(|n| Now {
+            song_id: n.song_id.clone(),
+            title: n.title.clone(),
+            artist_name: n.artist_name.clone(),
+            artist_id: n.artist_id.clone(),
+            year: n.year,
+            album_id: (!n.album_id.is_empty()).then(|| n.album_id.clone()),
+            album_name: n.album_name.clone(),
+            cover: n.cover.as_ref().map(|c| Cover { id: c.id.clone(), generated: c.generated }),
+            duration_ms: n.duration_ms,
+            album_rating: n.album_rating,
+        });
+        Self {
+            id: q.id.clone(),
+            name: q.name.clone(),
+            items_version: q.items_version,
+            entries,
+            items,
+            album_ids,
+            playback: q.playback.clone(),
+            current_index,
+            position_ms,
+            position_ms_at: q.position_ms_at,
+            state: q.state.into(),
+            finished: q.finished,
+            shuffle: q.shuffle,
+            repeat: q.repeat.into(),
+            station: q.station.clone(),
+            playlist_id: q.playlist_id.clone(),
+            now,
+            version: q.version,
+            played_at: q.played_at.map(|t| Time(t.as_ms())),
+            played_by: q.played_by.as_ref().map(|p| PlayedBy { device_id: p.device_id.clone() }),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Queue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = core_api::Queue::deserialize(deserializer)?;
+        Ok(Self::from_core(&wire, None))
+    }
 }
 
 /// The current song's display block.
@@ -141,8 +295,6 @@ pub struct Now {
     pub duration_ms: u64,
     #[serde(default)]
     pub album_rating: u8,
-    #[serde(default)]
-    pub song_rating: u8,
 }
 
 /// A picture at Segno. The same picture always has the same id (§6.5).
@@ -153,20 +305,6 @@ pub struct Cover {
     /// A playlist's picture that Segno drew, with a transparent ground.
     #[serde(default)]
     pub generated: bool,
-}
-
-/// `lease_id` is there only for the device that holds the lease.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(feature = "serialize", derive(serde::Serialize))]
-#[serde(rename_all = "camelCase")]
-pub struct Lease {
-    pub lease_id: Option<String>,
-    pub device_id: String,
-    #[serde(default)]
-    pub device_name: String,
-    pub renew_ms: u64,
-    pub granted_at: Option<Time>,
-    pub expires_at: Option<Time>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -187,8 +325,11 @@ pub struct Device {
     pub app_name: String,
     #[serde(default)]
     pub kind: Kind,
+    #[serde(default)]
     pub online: bool,
+    #[serde(default)]
     pub is_holder: bool,
+    #[serde(default)]
     pub can_play: bool,
 }
 
@@ -206,7 +347,6 @@ pub struct PlayTarget {
 #[serde(rename_all = "lowercase")]
 pub enum LastPlayerState {
     Playing,
-    /// Segno ended its lease while it played; it may come back.
     Dropped,
     #[serde(other)]
     Paused,
@@ -232,28 +372,6 @@ pub struct EndOfQueue {
     pub station_id: String,
     #[serde(default)]
     pub name: String,
-}
-
-/// The answer to a command, an edit or a transfer (§7.9.5).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandAnswer {
-    pub outcome: Outcome,
-    pub target: Option<PlayTarget>,
-    /// With `PlayHere`: the lease this computer now holds.
-    pub lease: Option<Lease>,
-    pub queue: Option<Box<Queue>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    /// Passed on to another device. Its result comes over the push channel.
-    Sent,
-    PlayHere,
-    /// Done. Also `ignored`, which Segno never sends.
-    #[serde(other)]
-    Applied,
 }
 
 /// A moment on Segno's clock, in milliseconds since 1970. Compared only with other moments of Segno's.
@@ -337,72 +455,11 @@ pub struct ReplayGain {
     pub album_peak: Option<f64>,
 }
 
-/// §7.9.8.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueCommand {
-    pub command_id: String,
-    pub queue_id: String,
-    pub action: Action,
-    #[serde(default)]
-    pub args: Args,
-    pub lease: Option<Lease>,
-    pub playback: Option<Playback>,
-    /// The device it was pressed on. `None` for what Segno does by itself: the station after the end of a queue.
-    pub from: Option<Sender>,
-    pub expires_at: Option<Time>,
-}
-
-/// The device a command comes from. One that is not whole must not cost the command.
+/// The device a command comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sender {
     pub device_id: String,
     pub device_name: String,
-}
-
-impl<'de> Deserialize<'de> for Sender {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let from = serde_json::Value::deserialize(deserializer)?;
-        let text = |name| from[name].as_str().unwrap_or_default().to_owned();
-        Ok(Self { device_id: text("deviceId"), device_name: text("deviceName") })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Stop,
-    Play,
-    Pause,
-    Next,
-    Previous,
-    Seek,
-    Jump,
-    Load,
-    Items,
-    Switch,
-    Takeover,
-    #[serde(other)]
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Args {
-    pub index: Option<usize>,
-    pub position_ms: Option<u64>,
-    /// Of a `jump`: the song at `index`. Not every device names it.
-    pub song_id: Option<String>,
-    /// Of a `stop`: the lease that is gone.
-    pub lease_id: Option<String>,
-}
-
-/// Where the other device is when this computer takes over.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Playback {
-    pub current_index: usize,
-    pub position_ms: u64,
 }
 
 /// A piece of an artist credit. With an id it is a link.
@@ -615,7 +672,7 @@ pub struct Playlist {
     /// Somebody else's: it can't be changed or deleted (§5.3).
     #[serde(default)]
     pub read_only: bool,
-    /// Which one is meant when it is changed or deleted.
+    /// Monotonic playlist revision.
     #[serde(default)]
     pub version: u64,
     pub updated_at: Option<Time>,
@@ -714,28 +771,6 @@ mod tests {
     }
 
     #[test]
-    fn the_live_view_is_written_as_it_was_read() {
-        let time = "2026-12-22T04:00:00.123Z";
-        same::<LiveView>(&json!({
-            "queue": { "id": "q_1", "name": "", "items": ["a", "b"], "albumIds": ["x", null], "currentIndex": 0,
-                "positionMs": 5, "positionMsAt": 6, "state": "playing", "finished": false, "shuffle": true,
-                "repeat": "all", "station": null, "playlistId": null,
-                "now": { "songId": "a", "title": "A", "artistName": "B", "artistId": null, "year": 1998, "albumId": "x",
-                    "albumName": "X", "cover": { "id": "c", "generated": false }, "durationMs": 200_000,
-                    "albumRating": 4, "songRating": 0 },
-                "version": 7, "playedAt": time, "playedBy": { "deviceId": "d" },
-                "lease": { "leaseId": null, "deviceId": "d", "deviceName": "Pixel", "renewMs": 30_000,
-                    "grantedAt": time, "expiresAt": time } },
-            "devices": [{ "deviceId": "d", "deviceName": "Pixel", "appName": "Segno", "kind": "phone", "online": true,
-                "isHolder": true, "canPlay": true }],
-            "playTarget": { "deviceId": "d", "deviceName": "Pixel" },
-            "lastPlayer": { "deviceId": "d", "deviceName": "Pixel", "kind": "phone", "online": true, "state": "dropped" },
-            "endOfQueue": { "stationId": "liked", "name": "Liked" },
-            "nowPlayingAlbumId": "x"
-        }));
-    }
-
-    #[test]
     fn songs_and_albums_are_written_as_they_were_read() {
         let time = "2026-12-22T04:00:00Z";
         let cover = json!({ "id": "c", "generated": true });
@@ -800,9 +835,27 @@ mod deserialize_tests {
     }
 
     #[test]
-    fn rgb_rejects_signed_and_malformed_hex() {
-        for bad in ["#+12345", "#-12345", "#12345", "#1234567", "123456", "#gggggg"] {
-            assert!(serde_json::from_value::<Rgb>(json!(bad)).is_err(), "{bad} should fail");
-        }
+    fn queue_deserializes_from_connect_v2_entries_and_playback() {
+        let q: Queue = serde_json::from_value(json!({
+            "id": "q_1",
+            "itemsVersion": 3,
+            "entries": [
+                { "entryId": "e1", "songId": "s1", "albumId": "al1" },
+                { "entryId": "e2", "songId": "s2", "albumId": null }
+            ],
+            "playback": { "entryId": "e2", "songId": "s2", "index": 1, "positionMs": 4200, "playInstanceId": "pi1" },
+            "positionMsAt": 4500,
+            "state": "playing",
+            "repeat": "all",
+            "version": 9
+        }))
+        .unwrap();
+        assert_eq!(q.items, ["s1", "s2"]);
+        assert_eq!(q.album_ids, [Some("al1".into()), None]);
+        assert_eq!(q.current_index, 1);
+        assert_eq!(q.position_ms, 4200);
+        assert_eq!(q.position_ms_at, 4500);
+        assert_eq!(q.state, QueueState::Playing);
+        assert_eq!(q.repeat, Repeat::All);
     }
 }

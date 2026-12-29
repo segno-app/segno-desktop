@@ -761,8 +761,8 @@ pub struct Queue {
     pub holder_id: Option<String>,
 }
 
-impl From<&api::Queue> for Queue {
-    fn from(queue: &api::Queue) -> Self {
+impl Queue {
+    fn from_view(queue: &api::Queue, holder_id: Option<String>) -> Self {
         let now = |now: &api::Now| Now {
             song_id: now.song_id.clone(),
             title: now.title.clone(),
@@ -796,7 +796,7 @@ impl From<&api::Queue> for Queue {
             station: queue.station.clone(),
             playlist_id: queue.playlist_id.clone(),
             now: queue.now.as_ref().map(now),
-            holder_id: queue.lease.as_ref().map(|lease| lease.device_id.clone()),
+            holder_id,
         }
     }
 }
@@ -939,8 +939,9 @@ impl Live {
             online: last.online,
             dropped: last.state == api::LastPlayerState::Dropped,
         };
+        let holder_id = view.holder_id().map(str::to_owned);
         Self {
-            queue: view.queue.as_ref().map(Into::into),
+            queue: view.queue.as_ref().map(|q| Queue::from_view(q, holder_id)),
             devices: view.devices.iter().map(device).collect(),
             play_target_id: view.play_target.as_ref().and_then(|target| target.device_id.clone()),
             last_player: view.last_player.as_ref().map(last),

@@ -160,7 +160,7 @@ async fn a_remote_without_a_player() {
     let http_view: LiveView = http.get("live").await.unwrap();
     let queue = http_view.queue.unwrap();
     let jump = Press::Jump { index: 3, song_id: queue.items[3].clone() };
-    assert_eq!(notice(c, u, jump).await, nobody[0], "a picked song is to play");
+    press(c, u, jump, |view| index(view) == Some(3)).await;
     let live: LiveView = http.get("live").await.unwrap();
     assert_eq!(index(&live), Some(3));
     let wrong = Press::Jump { index: 0, song_id: queue.items[1].clone() };

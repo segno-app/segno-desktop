@@ -48,6 +48,15 @@ pub struct QueueSongs {
 }
 
 impl QueueSongs {
+    /// Looks up a song already fetched for the live queue.
+    pub fn get(&self, song_id: &str) -> Option<&Arc<Song>> {
+        self.known.get(song_id)
+    }
+
+    pub fn known(&self) -> &SongMap {
+        &self.known
+    }
+
     /// Segno may be another version now.
     pub fn connected(&mut self) {
         self.is_too_old = false;
