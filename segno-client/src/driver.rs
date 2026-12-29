@@ -942,6 +942,7 @@ impl Driver {
         let Some(relocated) = relocated else {
             self.publish(Update::Notice(Notice::QueueChanged));
             self.finish_press(id, Outcome::Failed);
+            self.pump_adding();
             return;
         };
         match commands::edit_command(&relocated, queue, captured.as_deref()) {
@@ -954,6 +955,7 @@ impl Driver {
             Err(notice) => {
                 self.publish(Update::Notice(notice));
                 self.finish_press(id, Outcome::Failed);
+                self.pump_adding();
             }
         }
     }
@@ -1213,10 +1215,13 @@ impl Driver {
         let start = self.engine.alloc_start();
         let current_item = self.make_item(start, &song_id, gain);
         self.engine.pending_preloads.clear();
+        self.engine.confirmed_next = None;
         let next_entry = self.next_preload_entry();
         let next_item = next_entry.map(|(entry_id, next_song_id, next_gain)| {
             let next_start = self.engine.alloc_start();
             self.engine.record_preload(next_start, entry_id, next_song_id.clone(), next_gain);
+            // Initial Load arms `next` immediately in mpv without a separate `NextIs` event (I2).
+            self.engine.confirmed_next = Some(next_start);
             self.make_item(next_start, &next_song_id, next_gain)
         });
         let fades_in = position_ms > 0 && !was_playing;
@@ -1693,6 +1698,10 @@ impl Driver {
                 self.patch_in_flight = false;
                 let mapped = result.map_err(|e| e.to_api_error());
                 self.handle_core(CoreEvent::PlaybackAnswered(mapped));
+                // I8: Flush any coalesced newer Seek PATCH before sending a queued Pause.
+                if self.pending_patch.is_some() && self.cmd_queue.front().is_some_and(|c| c.is_pause) {
+                    self.drain_patch();
+                }
                 self.drain_commands();
                 self.drain_patch();
             }
@@ -1792,9 +1801,12 @@ impl Driver {
         if let Some(done) = done {
             self.sleeper = Some(done);
         }
-        // I7: Cancel any waiting additions, queued commands, and open presses before sleeping or quitting.
+        // I7: Preserve Pause intent if a Pause was already queued/in-flight while core transitioned to Idle.
+        let needs_pause = matches!(self.machine.mode, PlaybackMode::OnlineActive(_))
+            || self.pause_in_flight > 0
+            || self.cmd_queue.iter().any(|c| c.is_pause);
         self.cancel_pending_presses();
-        if matches!(self.machine.mode, PlaybackMode::OnlineActive(_)) {
+        if needs_pause {
             self.engine.fade_next_stop = Some(fade);
             self.pause_in_flight += 1;
             self.press_core(LiveCommand::Pause, StagedMeta { is_pause: true, ..StagedMeta::default() });
