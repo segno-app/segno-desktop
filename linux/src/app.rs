@@ -52,8 +52,6 @@ use crate::{
 
 /// So long the end waits for Segno to know what was played (REQ-DSK-04).
 const LAST_WORDS: Duration = Duration::from_millis(2_500);
-/// What a development build says to any other server (REQ-QLT-05).
-const TEST_SERVERS_ONLY: &str = "A development build signs in to test servers only.";
 const NOT_AN_ADDRESS: &str = "This is not a server address.\nExample: https://music.example:7440";
 
 pub struct App {
@@ -292,12 +290,8 @@ impl App {
             Some(page) => page.fail(words, row),
             None => tracing::error!(words, "cannot sign in"),
         };
-        match Http::new(address, &self.device) {
-            Ok(http) if !names::may_sign_in(http.address()) => {
-                return fail(self, TEST_SERVERS_ONLY, Row::Address);
-            }
-            Ok(_) => {}
-            Err(_) => return fail(self, NOT_AN_ADDRESS, Row::Address),
+        if Http::new(address, &self.device).is_err() {
+            return fail(self, NOT_AN_ADDRESS, Row::Address);
         }
         self.sign_in_page().inspect(|page| page.set_busy(true));
         let (address, user) = (address.to_owned(), user.trim().to_owned());
@@ -355,10 +349,6 @@ impl App {
         let (Some(window), Some(theme)) = (self.window(), self.theme.borrow().clone()) else { return };
         window.wait();
         let Ok(http) = Http::new(&account.address, &self.device) else { return self.ask(None) };
-        // A kept sign-in too: the setting may name other servers than when it was made.
-        if !names::may_sign_in(http.address()) {
-            return self.ask(Some((TEST_SERVERS_ONLY, Row::Address)));
-        }
         let http = http.with_token(token);
         self.http.replace(Some(http.clone()));
         let place = client::Account {

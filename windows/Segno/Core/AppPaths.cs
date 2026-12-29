@@ -14,9 +14,6 @@ public static class AppPaths
     public const string Title = "Segno";
 #endif
 
-    /// <summary>Where a development build may always sign in to.</summary>
-    private static readonly string[] OwnHosts = ["localhost", "127.0.0.1", "[::1]"];
-
     public static string DataDirectory { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Segno" + InstallSuffix);
 
@@ -33,14 +30,4 @@ public static class AppPaths
 
     /// <summary>A setting for tests, which the installed app does not have.</summary>
     public static string? TestSetting(string name) => Development ? Environment.GetEnvironmentVariable(name) : null;
-
-    /// <summary>A development build stays away from every server that is not named as a test server: SEGNO_APP_TEST_SERVERS
-    /// has the hosts, with commas between them.</summary>
-    /// <param name="address">In the form the core gives it.</param>
-    public static bool MaySignIn(string address) =>
-        !Development || IsTestServer(address, TestSetting("SEGNO_APP_TEST_SERVERS") ?? "");
-
-    public static bool IsTestServer(string address, string named) =>
-        Uri.TryCreate(address, UriKind.Absolute, out var url) && url.Host.Length > 0
-        && (OwnHosts.Contains(url.Host) || named.Split(',', StringSplitOptions.TrimEntries).Contains(url.Host));
 }

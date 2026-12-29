@@ -330,20 +330,6 @@ final class AppModelTests {
     #expect(model.music?.connection == .noAnswer)
   }
 
-  /// REQ-QLT-05: neither a new sign-in nor one that is in the settings gets as far as the network.
-  @Test func aDevelopmentBuildStaysAwayFromOtherServers() async {
-    let model = await start()
-    await model.signIn(server: "music.example:7440", user: "alice", password: "p")
-    #expect(model.message == Words.testServersOnly)
-
-    settings.signedIn = SignedIn(
-      address: "http://music.example:7440", serverID: "s", serverName: "", userID: "u", userName: "", deviceID: "")
-    world.set { $0.kept["u"] = "t" }
-    let next = await start()
-    #expect(asks(next) && next.message == Words.testServersOnly)
-    #expect(world.done.isEmpty)
-  }
-
   @Test func aFailedSignInCanBeTriedAgain() async {
     let model = await start()
     world.set { $0.signInError = .Credentials }

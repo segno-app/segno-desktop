@@ -12,8 +12,8 @@ struct Names: Sendable {
   let isDevelopment: Bool
   private let environment: [String: String]
 
-  /// Whatever does not say that it is the released app is a development build, so no mistake in a build can bring one to
-  /// a server in daily use.
+  /// Whatever does not say that it is the released app is a development build, so it keeps its own folders, settings
+  /// and Keychain entry separate from the installed app.
   init(bundle name: String?, environment: [String: String] = ProcessInfo.processInfo.environment) {
     self.environment = environment
     isDevelopment = name != Self.released
@@ -34,18 +34,6 @@ struct Names: Sendable {
   /// For what can be read again.
   var cacheFolder: URL { .cachesDirectory.appending(path: app) }
   var logFolder: URL { .libraryDirectory.appending(path: "Logs").appending(path: app) }
-
-  /// Where a development build may always sign in to.
-  private static let thisComputer: Set = ["localhost", "127.0.0.1", "::1"]
-
-  /// `address` is in the form the core gives it. A development build stays away from every server that is not named as a
-  /// test server: SEGNO_APP_TEST_SERVERS has the hosts, with commas between them.
-  func maySignIn(to address: String) -> Bool {
-    guard isDevelopment else { return true }
-    guard let host = URL(string: address)?.host(percentEncoded: false) else { return false }
-    let named = (testSetting("SEGNO_APP_TEST_SERVERS") ?? "").split(separator: ",")
-    return Self.thisComputer.contains(host) || named.contains { $0.trimmingCharacters(in: .whitespaces) == host }
-  }
 
   /// A setting for tests, which the released app does not have.
   func testSetting(_ name: String) -> String? {

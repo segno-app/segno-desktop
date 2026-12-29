@@ -134,14 +134,10 @@ An app you built runs on your own Mac. On another one macOS has to be told to op
 
 ### Development builds
 
-A development build signs in only to a server on the same computer, and to the hosts in `SEGNO_APP_TEST_SERVERS`, with commas
-between them. This keeps it out of the queue of a server that is in daily use, unless that server runs on the computer
-you develop on: `localhost` is always allowed, so use a second Segno with an account of its own there. These settings
-are read from the environment, by development builds only:
+These settings are read from the environment, by development builds only:
 
 | Setting | Does |
 |---|---|
-| `SEGNO_APP_TEST_SERVERS` | The hosts it may sign in to, such as `music-test,192.0.2.7` |
 | `SEGNO_APP_SILENT=1` | No sound; on the Mac also no window in sight |
 | `SEGNO_APP_SIGN_IN` | Signs in at the start, for this run only. On the Mac it is `user@address`, with the password in the file `SEGNO_APP_PASSWORD_FILE`; on Linux and Windows `user:password@address` |
 | `SEGNO_APP_KEEP=1` | Keeps that sign-in |
@@ -173,7 +169,7 @@ app, quit it and delete its folders:
 
 **Tests against a real Segno.** `scripts/check-live`, `windows\scripts\check-live.ps1` and `mac/scripts/check-live` sign in to
 a test server and play there, without sound. They change the account's queues and plays, so give them an account of its own.
-All three take `SEGNO_APP_TEST_SERVERS`, `SEGNO_APP_SIGN_IN` as `user@address`, and `SEGNO_APP_PASSWORD_FILE`; each says at its top
+All three take `SEGNO_APP_SIGN_IN` as `user@address` and `SEGNO_APP_PASSWORD_FILE`; each says at its top
 what else it needs. The ones on Windows and the Mac run after the checks there.
 
 ## Taking part

@@ -561,8 +561,7 @@ segno-client = { git = "https://github.com/segno-app/segno-desktop", tag = "segn
 - The updates come over a channel into GTK's main loop. Nothing in the UI waits for the core.
 - **Lists** use `GtkListView` over models that are changed by the core's differences, so rows keep
   selection, focus and scroll position.
-- **Own names for a development build** (REQ-QLT-05): application id, folders and secret entry come from one place. It
-  signs in only to this computer and to the hosts in `SEGNO_APP_TEST_SERVERS`, so a server in daily use is refused.
+- **Own names for a development build** (REQ-QLT-05): application id, folders and secret entry come from one place.
 - **The end of the session** (REQ-DSK-04): logout, shutdown, SIGTERM, SIGINT and SIGHUP all call `client.quit(2.5 s)`,
   which blocks until `Done(Quit)`.
 

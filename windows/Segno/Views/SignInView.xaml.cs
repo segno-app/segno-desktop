@@ -15,9 +15,6 @@ namespace Segno.WinUI.Views;
 /// </summary>
 public sealed partial class SignInView : UserControl
 {
-    /// <summary>What a development build says to any other server (REQ-QLT-05).</summary>
-    public const string TestServersOnly = "A development build signs in to test servers only.";
-
     private const string NotAnAddress = "This is not a server address. Example: https://music.example:7440";
 
     private readonly Action<SignedIn, string> _signedIn;
@@ -61,11 +58,6 @@ public sealed partial class SignInView : UserControl
         if (SegnoClientFfiMethods.PlainAddress(Server.Text.Trim(), device) is not { } address)
         {
             ShowError(ServerError, NotAnAddress);
-            return;
-        }
-        if (!AppPaths.MaySignIn(address))
-        {
-            ShowError(ServerError, TestServersOnly);
             return;
         }
         SetBusy(true);

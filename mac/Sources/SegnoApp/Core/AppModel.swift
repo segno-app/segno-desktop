@@ -80,7 +80,6 @@ final class AppModel {
     let server = server.trimmingCharacters(in: .whitespacesAndNewlines)
     let user = user.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let address = plainAddress(address: server, device: device) else { return ask(Words.notAnAddress) }
-    guard names.maySignIn(to: address) else { return ask(Words.testServersOnly) }
     message = nil
     let task = Task { await signIn(at: address, user, password, keep: keep) }
     signingIn = task
@@ -135,7 +134,6 @@ final class AppModel {
   }
 
   private func open(_ account: SignedIn, _ token: String) {
-    guard names.maySignIn(to: account.address) else { return ask(Words.testServersOnly) }
     do {
       let music = try Music(account: account) { [segno] listener in
         try segno.start(account, token, listener)

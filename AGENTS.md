@@ -28,8 +28,7 @@ If a gitignored `AGENTS.local.md` exists in this checkout, read it too (local ma
   Changes to `segno-client` or `segno-client-ffi` must check affected consumers (`linux/`, `windows/`, `mac/`, and
   `foobar2000-segno`) and document compatibility/version impact.
 - **Segno owns state and derived data.** Show Segno's live state, send commands, and play only with a Segno lease.
-- **Test servers & silent tests.** Test only against a throwaway Segno instance (`SEGNO_APP_TEST_SERVERS`), never daily
-  production. Automated tests play to a null output.
+- **Test servers & silent tests.** Test only against a throwaway Segno instance, never daily production. Automated tests play to a null output.
 - **Regression tests.** Playback and live-queue bugs get a red-first test in `segno-client/src/machine/` before fixing.
 - **Logging & secrets.** Use `tracing` (Rust) and `Log` (C#/Swift) — never print calls (checks reject them, except CLI
   scripts whose stdout is their output). Never print, log or commit device tokens or passwords.

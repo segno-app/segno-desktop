@@ -5,28 +5,6 @@ import Testing
 
 /// REQ-QLT-05, REQ-MAC-02
 struct NamesTests {
-  @Test(arguments: [
-    ("http://test-one:7440", true),
-    ("https://test-two.example/music", true),
-    ("http://192.0.2.40:7440", true),
-    ("http://[::1]:4999", true),
-    ("http://music:7440", false),
-    ("http://test-one@music:7440", false),
-    ("https://test-one.example.com", false),
-    ("http://music/test-one", false),
-    ("test-one", false),
-  ])
-  func aDevelopmentBuildSignsInToTestServersOnly(address: String, may: Bool) {
-    let named = ["SEGNO_APP_TEST_SERVERS": "test-one, test-two.example,192.0.2.40"]
-    #expect(Names(bundle: "Segno Dev", environment: named).maySignIn(to: address) == may)
-    #expect(Names(bundle: "Segno").maySignIn(to: address))
-  }
-
-  @Test func withoutNamedServersOnlyThisComputerIsOne() {
-    let names = Names(bundle: "Segno Dev", environment: [:])
-    #expect(names.maySignIn(to: "http://localhost:7440") && !names.maySignIn(to: "http://test-one:7440"))
-  }
-
   @Test func onlyTheReleasedNameMakesARelease() {
     for name in [nil, "", "Another", "segno", "Segno Dev", "xctest"] {
       #expect(Names(bundle: name).isDevelopment)

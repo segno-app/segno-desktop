@@ -22,7 +22,6 @@ public sealed class LiveTests
         var (at, colon) = (live.LastIndexOf('@'), live.IndexOf(':'));
         var device = new ThisDevice("segno-windows-live", "Segno for Windows test", "windows", null, "segno-windows", "Segno for Windows", "0", false);
         var address = SegnoClientFfiMethods.PlainAddress(live[(at + 1)..], device)!;
-        Assert.True(AppPaths.MaySignIn(address));
         var session = await SegnoClientFfiMethods.SignIn(address, live[..colon], live[(colon + 1)..at], device);
         var folder = Path.Combine(Path.GetTempPath(), $"segno-live-{Environment.ProcessId}");
         var updates = new Updates();

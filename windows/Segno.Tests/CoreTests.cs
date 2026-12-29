@@ -198,17 +198,6 @@ public sealed class CoreTests
         }
     }
 
-    /// <summary>REQ-QLT-05.</summary>
-    [Theory]
-    [InlineData("http://test-one:7440", true)]
-    [InlineData("https://test-two/music", true)]
-    [InlineData("http://localhost:4999", true)]
-    [InlineData("http://music:7440", false)]
-    [InlineData("https://test-one.example.com", false)]
-    [InlineData("test-one", false)]
-    public void ADevelopmentBuildSignsInToTestServersOnly(string address, bool may) =>
-        Assert.Equal(may, AppPaths.IsTestServer(address, "test-one, test-two"));
-
     /// <summary>REQ-SES-09</summary>
     [Theory]
     [InlineData(Connection.WrongVersion, Versions.AppTooOld, "This app is too old for your Segno server. Update this app.")]
@@ -224,13 +213,6 @@ public sealed class CoreTests
     [InlineData(AddFailure.Failed, "Segno gave an answer that the app does not understand.")]
     [InlineData(AddFailure.Empty, "There are no songs in it.")]
     public void WhatWasNotAddedHasItsReason(AddFailure why, string words) => Assert.Equal(words, Words.Of(new Notice.NotAdded(why)));
-
-    [Fact]
-    public void WithoutNamedServersOnlyThisComputerIsOne()
-    {
-        Assert.True(AppPaths.IsTestServer("http://[::1]:7440", ""));
-        Assert.False(AppPaths.IsTestServer("http://test-one:7440", ""));
-    }
 
     [Fact]
     public void ADevelopmentBuildSharesNothingWithTheInstalledOne()

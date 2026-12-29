@@ -6,7 +6,6 @@ enum Words {
   static let keychainLocked =
     "The login keychain is locked or refused. Unlock it and open the app again, or sign in again."
   static let notAnAddress = "This is not a server address. Example: https://music.example:7440"
-  static let testServersOnly = "A development build signs in to test servers only."
   static let notSegno = "There is no Segno server at this address."
   static let noAnswer =
     "No Segno server answers at this address. If the address is right, see whether macOS lets this app use the "
@@ -23,7 +22,7 @@ enum Words {
     }
   }
   /// What is to correct is the server, not the password.
-  static let aboutAddress: Set = [notAnAddress, testServersOnly, notSegno, noAnswer]
+  static let aboutAddress: Set = [notAnAddress, notSegno, noAnswer]
   static let didNotStart = "The app could not start. The details are in its log."
   static let signedOutBySegno = "This Mac was signed out at Segno. Sign in again."
 

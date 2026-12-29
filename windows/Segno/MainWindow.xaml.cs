@@ -180,12 +180,6 @@ public sealed partial class MainWindow : Window
     /// <summary>Signed in: the services start and the library shell replaces the sign-in.</summary>
     private void Start(SignedIn account, string token)
     {
-        // A kept sign-in too: the setting may name other servers than when it was made.
-        if (!AppPaths.MaySignIn(account.Address))
-        {
-            ShowSignIn(SignInView.TestServersOnly);
-            return;
-        }
         StartupTiming.Mark("signed in");
         _services = new AppServices(account, token);
         StartupTiming.Mark("services");

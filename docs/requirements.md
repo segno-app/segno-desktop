@@ -184,7 +184,7 @@ How the pages look is in the design guide.
 | REQ-QLT-02 | C, A | A log records connection, lease, command and playback events with their ids, so a problem can be followed afterwards. | V |
 | REQ-QLT-03 | C, A | An unexpected error is logged with its place and does not end the app silently. | T |
 | REQ-QLT-04 | C, A | A fresh clone builds, tests and packages with the documented commands. | T |
-| REQ-QLT-05 | A | A development build has its own name, settings, sign-in and running instance, so it never touches the installed app. It signs in only to test servers: this computer, and the hosts in `SEGNO_APP_TEST_SERVERS`. | T, V |
+| REQ-QLT-05 | A | A development build has its own name, settings, sign-in and running instance, so it never touches the installed app. | T, V |
 | REQ-QLT-06 | L | A script installs and updates the app in the home folder without root, once the system packages it names (libmpv, GTK, libadwaita) are installed, with its entry and icon in the app grid, and removes it again. Settings and sign-in survive an update. | V |
 | REQ-QLT-07 | W | An installer puts the app into the user's own programs without administrator rights, with everything it needs, updates it and removes it again. Settings and sign-in survive an update. | V |
 
