@@ -3,7 +3,7 @@
 use segno_core::api::{InsertAt, LiveCommand};
 
 use crate::{
-    api::{LiveView, Queue, QueueState},
+    api::{LiveView, Queue},
     machine::{
         edit::{Edit, Place, Songs},
         lane::{Load, Notice, Press},
@@ -16,8 +16,8 @@ use crate::{
 pub(crate) fn to_live_command(
     press: &Press,
     view: Option<&LiveView>,
-    can_play: bool,
-    own_device: &str,
+    _can_play: bool,
+    _own_device: &str,
 ) -> Result<Option<LiveCommand>, Notice> {
     let queue = view.and_then(|v| v.queue.as_ref());
     let cmd = match press {
@@ -40,18 +40,13 @@ pub(crate) fn to_live_command(
                 ),
                 None => None,
             };
-            // On a playable desktop, clicking a queue row while paused/stopped starts playback here
-            // unless another device is actively playing (I5). Ignore server-auto-populated `lastPlayer`.
-            let other_active =
-                view.and_then(|v| v.active_player.as_ref()).is_some_and(|ap| ap.device_id != own_device);
-            let is_paused = queue.is_some_and(|q| q.state != QueueState::Playing);
-            let target_here = can_play && is_paused && !other_active;
+            // Let the server choose the playback target (activePlayer, recent lastPlayer within 10 min, or caller).
             LiveCommand::Jump {
                 entry_id,
                 song_id: Some(song_id.clone()),
                 index: Some(*index),
                 position_ms: None,
-                target_here,
+                target_here: false,
                 target: None,
             }
         }
@@ -299,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn paused_jump_targets_here_on_playable_desktop() {
+    fn jump_defers_target_selection_to_server() {
         let queue = list_answer("abc", "xxx", serde_json::json!({ "state": "paused" })).queue;
         let paused_view = LiveView {
             queue: Some(queue),
@@ -314,7 +309,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert!(
-            matches!(jump, LiveCommand::Jump { target_here: true, entry_id: Some(ref e), .. } if e == "e_1")
+            matches!(jump, LiveCommand::Jump { target_here: false, entry_id: Some(ref e), .. } if e == "e_1")
         );
 
         // Remote-only client never sets targetHere on Jump.
