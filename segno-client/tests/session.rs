@@ -71,9 +71,11 @@ async fn sign_in_at(address: &str) -> Result<segno_client::session::Session, Sig
     sign_in(address, "alice", &Secret::new("pass word"), &device()).await
 }
 
+const HEALTH_OK: &str = r#"{"status":"ok","apiVersions":[2]}"#;
+
 #[tokio::test]
 async fn sign_in_gives_the_session() {
-    let (address, requests) = server(vec![answer("200 OK", "", LOGIN)]);
+    let (address, requests) = server(vec![answer("200 OK", "", HEALTH_OK), answer("200 OK", "", LOGIN)]);
     let session = sign_in_at(&address).await.unwrap();
     assert_eq!(session.address, format!("http://{address}"));
     assert_eq!(
@@ -81,6 +83,7 @@ async fn sign_in_gives_the_session() {
         ("tok-1", "s-1", "d-1")
     );
 
+    assert!(requests.recv().unwrap().starts_with("GET /api/v1/health "));
     let request = requests.recv().unwrap();
     assert!(request.starts_with("POST /api/v1/auth/login "));
     assert!(request.to_lowercase().contains("segno-device: installid=install-1; name=pc; platform=linux;"));
@@ -94,12 +97,15 @@ async fn sign_in_gives_the_session() {
 #[tokio::test]
 async fn a_second_account_signs_in_with_an_id_of_its_own() {
     let taken = answer("400 Bad Request", "", r#"{"status":400,"code":"invalid_request"}"#);
-    let (address, requests) = server(vec![taken.clone(), answer("200 OK", "", LOGIN)]);
+    let (address, requests) =
+        server(vec![answer("200 OK", "", HEALTH_OK), taken.clone(), answer("200 OK", "", LOGIN)]);
     assert!(sign_in_at(&address).await.is_ok());
+    assert!(requests.recv().unwrap().starts_with("GET /api/v1/health "));
     assert!(requests.recv().unwrap().contains(r#""device":{"id":"install-1"}"#));
     assert!(requests.recv().unwrap().contains(r#""device":{"id":"install-1-"#));
 
-    let (address, _requests) = server(vec![taken.clone(), taken]);
+    let (address, _requests) =
+        server(vec![answer("200 OK", "", HEALTH_OK), taken.clone(), taken, answer("200 OK", "", HEALTH_OK)]);
     assert!(matches!(sign_in_at(&address).await, Err(SignInError::Failed(Error::Refused { .. }))));
 }
 
@@ -117,8 +123,9 @@ async fn sign_in_says_what_is_wrong() {
         (answer("200 OK", "", "<html>a router</html>"), SignInError::NotSegno),
         (answer("404 Not Found", "", "no"), SignInError::NotSegno),
     ];
-    for (answer, expected) in cases {
-        let (address, _requests) = server(vec![answer]);
+    for (ans, expected) in cases {
+        let (address, _requests) =
+            server(vec![answer("404 Not Found", "", ""), ans, answer("404 Not Found", "", "")]);
         assert_eq!(sign_in_at(&address).await, Err(expected));
     }
     assert_eq!(sign_in_at("ftp://segno").await, Err(SignInError::Address));
@@ -126,25 +133,35 @@ async fn sign_in_says_what_is_wrong() {
     assert_eq!(refused, Err(SignInError::Failed(Error::NoAnswer("cannot connect".into()))));
 }
 
-/// REQ-SES-09: only when the sign-in failed in a way that the versions can explain.
+/// REQ-SES-09: upfront GET /health rejects incompatible API versions before sending credentials.
 #[tokio::test]
 async fn sign_in_says_when_the_versions_do_not_fit() {
-    let refused = || answer("404 Not Found", "", r#"{"status":404,"code":"not_found"}"#);
     for (versions, expected) in [
         (r#""apiVersions":[3,4]"#, SignInError::AppTooOld),
         (r#""apiVersions":[1]"#, SignInError::ServerTooOld),
-        (r#""apiVersions":[2]"#, SignInError::NotSegno),
-        (r#""status":"ok""#, SignInError::NotSegno),
     ] {
-        let (address, requests) = server(vec![refused(), answer("200 OK", "", &format!("{{{versions}}}"))]);
+        let (address, requests) = server(vec![answer("200 OK", "", &format!("{{{versions}}}"))]);
         assert_eq!(sign_in_at(&address).await, Err(expected));
-        assert!(requests.recv().unwrap().starts_with("POST /api/v1/auth/login "));
         assert!(requests.recv().unwrap().starts_with("GET /api/v1/health "));
+        assert!(requests.try_recv().is_err(), "incompatible server must not receive credentials");
+    }
+    let refused = || answer("404 Not Found", "", r#"{"status":404,"code":"not_found"}"#);
+    for (versions, expected) in
+        [(r#""apiVersions":[2]"#, SignInError::NotSegno), (r#""status":"ok""#, SignInError::NotSegno)]
+    {
+        let (address, requests) = server(vec![
+            answer("200 OK", "", &format!("{{{versions}}}")),
+            refused(),
+            answer("200 OK", "", &format!("{{{versions}}}")),
+        ]);
+        assert_eq!(sign_in_at(&address).await, Err(expected));
+        assert!(requests.recv().unwrap().starts_with("GET /api/v1/health "));
+        assert!(requests.recv().unwrap().starts_with("POST /api/v1/auth/login "));
     }
     let wrong = answer("401 Unauthorized", "", r#"{"status":401,"code":"unauthorized"}"#);
-    let (address, requests) = server(vec![wrong]);
+    let (address, requests) = server(vec![answer("200 OK", "", HEALTH_OK), wrong]);
     assert_eq!(sign_in_at(&address).await, Err(SignInError::Credentials));
-    assert_eq!(requests.iter().count(), 1);
+    assert_eq!(requests.iter().count(), 2);
 }
 
 /// REQ-SEC-01: neither the password nor the token goes where a redirect points.
@@ -176,7 +193,7 @@ async fn sign_out_revokes_the_token() {
 /// REQ-SEC-02.
 #[tokio::test]
 async fn secrets_are_never_printed() {
-    let (address, _requests) = server(vec![answer("200 OK", "", LOGIN)]);
+    let (address, _requests) = server(vec![answer("200 OK", "", HEALTH_OK), answer("200 OK", "", LOGIN)]);
     let session = sign_in_at(&address).await.unwrap();
     let http = Http::new(&address, &device()).unwrap().with_token(session.token.clone());
     let printed = format!("{session:?} {http:?} {} {:?}", session.token, Secret::new("pass word"));

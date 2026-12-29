@@ -472,8 +472,6 @@ impl From<Summary> for EarlierQueue {
 }
 
 /// The contract version that this core is built for (§2.6).
-const API_VERSION: u32 = 2;
-
 /// Whether this app and Segno fit together (§2.6).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Versions {
@@ -497,10 +495,10 @@ impl From<serde_json::Value> for ApiVersions {
 
 impl ApiVersions {
     pub fn versions(&self) -> Versions {
-        match (self.0.iter().min(), self.0.iter().max()) {
-            (Some(lowest), _) if *lowest > API_VERSION => Versions::AppTooOld,
-            (_, Some(highest)) if *highest < API_VERSION => Versions::ServerTooOld,
-            _ => Versions::Fit,
+        match segno_core::api::check_api_versions(&self.0) {
+            segno_core::api::ApiVersionCheck::Fit => Versions::Fit,
+            segno_core::api::ApiVersionCheck::AppTooOld => Versions::AppTooOld,
+            segno_core::api::ApiVersionCheck::ServerTooOld => Versions::ServerTooOld,
         }
     }
 }

@@ -104,6 +104,12 @@ pub async fn sign_in(
     }
 
     let http = Http::new(address, device)?;
+    // Check advertised apiVersions via unauthenticated GET /health BEFORE sending credentials or minting a token.
+    match versions(&http).await {
+        Versions::Fit => {}
+        Versions::AppTooOld => return Err(SignInError::AppTooOld),
+        Versions::ServerTooOld => return Err(SignInError::ServerTooOld),
+    }
     let request =
         Request { username: user, password: password.reveal(), device: Id { id: device.install_id.clone() } };
     let mut answer: Result<Answer, Error> = http.post("auth/login", &request).await;

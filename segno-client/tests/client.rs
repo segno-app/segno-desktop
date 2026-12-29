@@ -756,16 +756,21 @@ async fn says_when_the_versions_do_not_fit() {
     assert!(matches!(next(&mut updates).await, Update::Connection(Connection::Online)));
     assert!(matches!(next(&mut updates).await, Update::Versions(Versions::Fit)));
 
-    // Segno was updated so quickly that no outage was shown.
+    // Segno was updated to an incompatible API version: stop Connect and surface WrongVersion immediately.
     drop(socket);
     let (mut socket, _) = segno.accept().await;
     socket.send(Message::text(HELLO)).await.unwrap();
     segno.answer("server", "200 OK", "", r#"{"id":"s","apiVersions":[3]}"#).await;
     loop {
-        match next(&mut updates).await {
-            Update::Versions(versions) => break assert_eq!(versions, Versions::AppTooOld),
-            Update::Connection(connection) => panic!("shown: {connection:?}"),
-            _ => {}
+        if let Update::Versions(versions) = next(&mut updates).await {
+            assert_eq!(versions, Versions::AppTooOld);
+            break;
+        }
+    }
+    loop {
+        if let Update::Connection(Connection::Unreachable(why)) = next(&mut updates).await {
+            assert_eq!(why, Why::WrongVersion);
+            break;
         }
     }
 }

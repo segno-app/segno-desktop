@@ -499,7 +499,12 @@ impl Driver {
 
     fn handle_link(&mut self, event: link::Event) {
         let now = self.clock.steady();
-        for effect in self.link.handle(now, event) {
+        let effects = self.link.handle(now, event);
+        self.run_link_effects(now, effects);
+    }
+
+    fn run_link_effects(&mut self, now: Steady, effects: Vec<link::Effect>) {
+        for effect in effects {
             match effect {
                 link::Effect::Open => {
                     self.push = Some(Push::open(self.http.clone(), self.last_event_id.clone()));
@@ -1747,6 +1752,13 @@ impl Driver {
                     tracing::info!(?versions, "versions");
                     self.versions = versions;
                     self.publish(Update::Versions(versions));
+                }
+                if versions != Versions::Fit && self.link.is_up() {
+                    let now = self.clock.steady();
+                    self.handle_core(CoreEvent::WsDisconnected { explicit_quit: true });
+                    let effects = self.link.incompatible();
+                    self.run_link_effects(now, effects);
+                    return;
                 }
                 if let Some(palette) = server.fallback() {
                     let step = self.colours.fallback(palette);

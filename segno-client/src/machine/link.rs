@@ -116,6 +116,23 @@ impl Link {
         matches!(self.state, State::Up { .. })
     }
 
+    /// Ends an active connection whose server advertised incompatible `apiVersions` (REQ-SES-09).
+    /// Transitions immediately to `Connection::Unreachable(Why::WrongVersion)` without background retries
+    /// until the user explicitly tries again (`Event::Connect`).
+    pub fn incompatible(&mut self) -> Vec<Effect> {
+        let mut effects = vec![Effect::Drop];
+        self.state = State::Idle;
+        self.was_up = false;
+        self.down = None;
+        self.why = Why::WrongVersion;
+        let next = Connection::Unreachable(Why::WrongVersion);
+        if next != self.shown {
+            self.shown = next;
+            effects.push(Effect::Show(next));
+        }
+        effects
+    }
+
     pub fn handle(&mut self, now: Steady, event: Event) -> Vec<Effect> {
         let mut effects = Vec::new();
         if matches!(self.state, State::SignedOut) {
