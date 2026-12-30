@@ -370,6 +370,7 @@ struct Summary {
     #[serde(default)]
     name: String,
     playlist_id: Option<String>,
+    station: Option<String>,
     playback: Option<SummaryPlayback>,
     #[serde(default)]
     current_index: usize,
@@ -426,6 +427,9 @@ impl From<Summary> for EarlierQueue {
         };
         let in_album = run.is_some_and(|run| run.count > 1) || same(at.checked_sub(1)) || same(Some(at + 1));
         let title = match run {
+            _ if queue.station.as_deref().is_some_and(|s| !s.is_empty()) && !queue.name.trim().is_empty() => {
+                format!("{} DJ", queue.name.trim())
+            }
             _ if queue.playlist_id.is_some() => queue.name,
             Some(Run { title: Some(title), .. }) if !in_album => title.clone(),
             Some(run) if run.album_id.is_some() => run.album_name.clone(),
@@ -1171,6 +1175,9 @@ mod tests {
         let titles = [0, 2, 3, 4, 5, 7].map(|index| title(index, None));
         assert_eq!(titles, ["Block", "Block", "Pair", "Pair", "Mine", "Single"]);
         assert_eq!(title(0, Some("pl")), "Mine");
+        let dj_json = serde_json::json!({ "id": "q", "name": "Liked", "station": "liked", "currentIndex": 0,
+            "runs": [{ "albumId": "a", "albumName": "Block", "start": 0, "count": 3 }] });
+        assert_eq!(serde_json::from_value::<EarlierQueue>(dj_json).unwrap().title, "Liked DJ");
     }
 
     #[test]
