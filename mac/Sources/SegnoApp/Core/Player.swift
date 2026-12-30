@@ -313,10 +313,9 @@ extension Music {
     player.skips = core.press(.skipAlbum)
   }
 
-  /// A DJ goes on where it was, or starts. The one that plays plays on, and with nothing queued it starts again.
+  /// Starts a fresh DJ queue unless this station is already playing.
   func choose(_ station: Station) {
-    if live?.queue?.station == station.id, now != nil, !isOver {
-      if !showsPause { play() }
+    if live?.queue?.station == station.id, now != nil, !isOver, showsPause {
       return
     }
     let press = start(.load(what: .station(id: station.id), index: 0, positionMs: 0))

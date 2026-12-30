@@ -460,7 +460,7 @@ final class PlayerTests {
     #expect(asked.all.filter { $0 == "stations" }.count == 1)
 
     music.choose(calm)
-    #expect(asked.all.last == said(.play))
+    #expect(asked.all.last == said(.load(what: .station(id: "calm"), index: 0, positionMs: 0)))
     try await say(.live(live: .sample(state: .playing, holder: "mac", station: "calm")))
     let count = asked.all.count
     music.choose(calm)
